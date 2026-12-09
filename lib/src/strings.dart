@@ -1,0 +1,765 @@
+import 'package:flutter/material.dart';
+
+import 'models/brush.dart';
+import 'settings.dart';
+
+class AppStrings {
+  const AppStrings(this.language);
+
+  final AppLanguage language;
+
+  static AppStrings of(BuildContext context) {
+    return AppStrings(AppScope.maybeOf(context)?.language ?? AppLanguage.ru);
+  }
+
+  String _t(String ru, String en, String de) {
+    return switch (language) {
+      AppLanguage.ru => ru,
+      AppLanguage.en => en,
+      AppLanguage.de => de,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // General / settings
+  // ---------------------------------------------------------------------------
+
+  String get settings => _t('Настройки', 'Settings', 'Einstellungen');
+  String get languageLabel => _t('Язык', 'Language', 'Sprache');
+  String get theme => _t('Тема', 'Theme', 'Design');
+  String get themeSystem => _t('Системная', 'System', 'System');
+  String get themeLight => _t('Светлая', 'Light', 'Hell');
+  String get themeDark => _t('Тёмная', 'Dark', 'Dunkel');
+  String get themeOled => 'OLED';
+  String get font => _t('Шрифт', 'Font', 'Schriftart');
+  String get weight => _t('Начертание', 'Weight', 'Schriftstärke');
+  String get weightRegular => _t('Обычное', 'Regular', 'Normal');
+  String get weightBold => _t('Жирное', 'Bold', 'Fett');
+  String get accent => _t('Акцентный цвет', 'Accent color', 'Akzentfarbe');
+  String get accentViolet => _t('Фиолетовый', 'Violet', 'Violett');
+  String get accentBlue => _t('Синий', 'Blue', 'Blau');
+  String get accentTeal => _t('Бирюзовый', 'Teal', 'Türkis');
+  String get accentGreen => _t('Зелёный', 'Green', 'Grün');
+  String get accentOrange => _t('Оранжевый', 'Orange', 'Orange');
+  String get accentPink => _t('Розовый', 'Pink', 'Rosa');
+  String get preview => _t('Предпросмотр', 'Preview', 'Vorschau');
+  String get previewText =>
+      _t('Быстрый рисунок', 'Quick sketch', 'Schnelle Skizze');
+  String get diagnostics => _t(
+    'Диагностика производительности',
+    'Performance diagnostics',
+    'Leistungsdiagnose',
+  );
+  String get performanceOverlay =>
+      _t('Оверлей производительности', 'Performance HUD', 'Performance-HUD');
+  String get performanceOverlayDesc => _t(
+    'Отображает FPS и время кадров UI / Raster',
+    'Displays live FPS and UI / Raster frame latency',
+    'Zeigt aktuelle FPS und UI / Raster-Frame-Latenz an',
+  );
+  String get cancel => _t('Отмена', 'Cancel', 'Abbrechen');
+  String get create => _t('Создать', 'Create', 'Erstellen');
+  String get apply => _t('Применить', 'Apply', 'Anwenden');
+  String get done => _t('Готово', 'Done', 'Fertig');
+  String get close => _t('Закрыть', 'Close', 'Schließen');
+  String get delete => _t('Удалить', 'Delete', 'Löschen');
+  String get rename => _t('Переименовать', 'Rename', 'Umbenennen');
+  String get duplicate => _t('Дублировать', 'Duplicate', 'Duplizieren');
+  String get clear => _t('Очистить', 'Clear', 'Leeren');
+  String get more => _t('Дополнительно', 'More', 'Mehr');
+  String get retry => _t('Повторить', 'Retry', 'Wiederholen');
+  String get dismiss => _t('Понятно', 'Got it', 'Verstanden');
+  String get unknownError =>
+      _t('Неизвестная ошибка', 'Unknown error', 'Unbekannter Fehler');
+  String get loading => _t('Загрузка…', 'Loading…', 'Wird geladen…');
+
+  // ---------------------------------------------------------------------------
+  // Project library
+  // ---------------------------------------------------------------------------
+
+  String get myProjects => _t('Мои проекты', 'My projects', 'Meine Projekte');
+  String get projectsSubtitle => _t(
+    'Рисунки сохраняются на этом устройстве',
+    'Drawings are saved on this device',
+    'Zeichnungen werden auf diesem Gerät gespeichert',
+  );
+  String get newProject => _t('Новый проект', 'New project', 'Neues Projekt');
+  String get newDrawing => _t('Новый рисунок', 'New drawing', 'Neue Zeichnung');
+  String get importedProject =>
+      _t('Импортированный проект', 'Imported project', 'Importiertes Projekt');
+  String get importProject =>
+      _t('Импортировать проект', 'Import project', 'Projekt importieren');
+  String get emptyTitle =>
+      _t('Пока пусто', 'Nothing here yet', 'Noch nichts vorhanden');
+  String get emptyBody => _t(
+    'Нажмите «Новый проект», чтобы начать рисовать,\n'
+        'или импортируйте готовый файл.',
+    'Tap “New project” to start drawing,\n'
+        'or import an existing file.',
+    'Tippen Sie auf „Neues Projekt“, um mit dem Zeichnen zu beginnen,\n'
+        'oder importieren Sie eine vorhandene Datei.',
+  );
+  String modified(String date) =>
+      _t('Изменён $date', 'Modified $date', 'Geändert $date');
+  String get export => _t('Экспортировать', 'Export', 'Exportieren');
+  String get exportProject =>
+      _t('Экспортировать проект', 'Export project', 'Projekt exportieren');
+  String get exportProjectFile => _t(
+    'Файл проекта (.sketch)',
+    'Project file (.sketch)',
+    'Projektdatei (.sketch)',
+  );
+  String get nameLabel => _t('Название', 'Name', 'Name');
+  String get projectImported =>
+      _t('Проект импортирован', 'Project imported', 'Projekt importiert');
+  String get importFailed => _t(
+    'Не удалось открыть файл проекта',
+    'Could not open the project file',
+    'Projektdatei konnte nicht geöffnet werden',
+  );
+  String get importTooLarge => _t(
+    'Файл слишком большой для импорта',
+    'This file is too large to import',
+    'Diese Datei ist zu groß zum Importieren',
+  );
+  String get projectFileTooNew => _t(
+    'Файл создан более новой версией Sketch',
+    'This file was created by a newer version of Sketch',
+    'Diese Datei wurde mit einer neueren Sketch-Version erstellt',
+  );
+  String get exportFailed => _t(
+    'Не удалось экспортировать проект',
+    'Could not export the project',
+    'Projekt konnte nicht exportiert werden',
+  );
+  String get imageExportFailed => _t(
+    'Не удалось экспортировать изображение',
+    'Could not export the image',
+    'Bild konnte nicht exportiert werden',
+  );
+  String get exportSaved =>
+      _t('Экспорт сохранён', 'Export saved', 'Export gespeichert');
+  String get exportEmpty =>
+      _t('Нечего экспортировать', 'Nothing to export', 'Nichts zu exportieren');
+  String get deleteProjectTitle =>
+      _t('Удалить проект?', 'Delete project?', 'Projekt löschen?');
+  String deleteProjectBody(String name) => _t(
+    '«$name» будет удалён с устройства. Это действие нельзя отменить.',
+    '“$name” will be removed from this device. This cannot be undone.',
+    '„$name“ wird von diesem Gerät entfernt. Dies kann nicht rückgängig gemacht werden.',
+  );
+  String get allProjects => _t('Все проекты', 'All projects', 'Alle Projekte');
+  String get loadProjectsFailed => _t(
+    'Не удалось загрузить проекты',
+    'Could not load projects',
+    'Projekte konnten nicht geladen werden',
+  );
+  String get noSearchResults =>
+      _t('Ничего не найдено', 'Nothing found', 'Nichts gefunden');
+
+  // Batch project management
+  String get selectProjects =>
+      _t('Выбрать проекты', 'Select projects', 'Projekte auswählen');
+  String get exitSelection =>
+      _t('Выйти из выбора', 'Exit selection', 'Auswahl beenden');
+  String selectedCount(int count) =>
+      _t('Выбрано: $count', '$count selected', '$count ausgewählt');
+  String get selectAll => _t('Выбрать все', 'Select all', 'Alle auswählen');
+  String get clearSelection =>
+      _t('Снять выбор', 'Clear selection', 'Auswahl aufheben');
+  String deleteSelectedTitle(int count) => _t(
+    'Удалить выбранные проекты ($count)?',
+    'Delete selected projects ($count)?',
+    'Ausgewählte Projekte löschen ($count)?',
+  );
+  String deleteSelectedBody(int count) => _t(
+    'Будет удалено проектов: $count. Это действие нельзя отменить.',
+    '$count project(s) will be permanently deleted. This cannot be undone.',
+    '$count Projekt(e) werden dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden.',
+  );
+  String batchDeleteSummary(int deleted, int failed) {
+    if (failed == 0) {
+      return _t(
+        'Удалено проектов: $deleted',
+        'Deleted $deleted project(s)',
+        '$deleted Projekt(e) gelöscht',
+      );
+    }
+    return _t(
+      'Удалено: $deleted, не удалось удалить: $failed',
+      'Deleted $deleted, failed: $failed',
+      'Gelöscht: $deleted, fehlgeschlagen: $failed',
+    );
+  }
+
+  String get batchExportTitle => _t(
+    'Экспорт выбранных проектов',
+    'Export selected projects',
+    'Ausgewählte Projekte exportieren',
+  );
+  String get exportFormatLabel => _t('Формат', 'Format', 'Format');
+  String get exportDestinationFolder =>
+      _t('Папка назначения', 'Destination folder', 'Zielordner');
+  String get exportZipArchive => _t('ZIP-архив', 'ZIP archive', 'ZIP-Archiv');
+  String batchExportProgress(int current, int total) => _t(
+    'Экспорт $current из $total…',
+    'Exporting $current of $total…',
+    'Exportiere $current von $total…',
+  );
+  String batchExportSummary(
+    int exported,
+    int failed, {
+    bool cancelled = false,
+  }) {
+    if (cancelled) {
+      return _t(
+        'Экспорт отменён (сохранено: $exported)',
+        'Export cancelled ($exported saved)',
+        'Export abgebrochen ($exported gespeichert)',
+      );
+    }
+    if (failed == 0) {
+      return _t(
+        'Экспортировано проектов: $exported',
+        'Exported $exported project(s)',
+        '$exported Projekt(e) exportiert',
+      );
+    }
+    return _t(
+      'Экспортировано: $exported, с ошибками: $failed',
+      'Exported $exported, failed: $failed',
+      'Exportiert: $exported, fehlgeschlagen: $failed',
+    );
+  }
+
+  String batchImportSummary(int imported, int failed) {
+    if (failed == 0) {
+      return _t(
+        'Импортировано проектов: $imported',
+        'Imported $imported project(s)',
+        '$imported Projekt(e) importiert',
+      );
+    }
+    return _t(
+      'Импортировано: $imported, не удалось: $failed',
+      'Imported $imported, failed: $failed',
+      'Importiert: $imported, fehlgeschlagen: $failed',
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // New project
+  // ---------------------------------------------------------------------------
+
+  String get canvasSize => _t('Размер холста', 'Canvas size', 'Leinwandgröße');
+  String get width => _t('Ширина', 'Width', 'Breite');
+  String get height => _t('Высота', 'Height', 'Höhe');
+  String get orientation => _t('Ориентация', 'Orientation', 'Ausrichtung');
+  String get landscape => _t('Альбомная', 'Landscape', 'Querformat');
+  String get portrait => _t('Книжная', 'Portrait', 'Hochformat');
+  String get swapOrientation =>
+      _t('Поменять ориентацию', 'Swap orientation', 'Ausrichtung tauschen');
+  String get background => _t('Фон', 'Background', 'Hintergrund');
+  String get solidBackground => _t('Непрозрачный', 'Solid', 'Deckend');
+  String get transparentBackground =>
+      _t('Прозрачный', 'Transparent', 'Transparent');
+  String get backgroundColor =>
+      _t('Цвет фона', 'Background color', 'Hintergrundfarbe');
+  String get presetSquare => _t('Квадрат', 'Square', 'Quadrat');
+  String get presetLandscape => _t('Пейзаж', 'Landscape', 'Querformat');
+  String get presetPortrait => _t('Портрет', 'Portrait', 'Porträt');
+  String get presetHd => 'HD 1920×1080';
+  String get presetCustom => _t('Другой', 'Custom', 'Benutzerdefiniert');
+  String get invalidDimensions => _t(
+    'Введите размеры от 64 до 4096 px',
+    'Enter dimensions from 64 to 4096 px',
+    'Geben Sie 64 bis 4096 px ein',
+  );
+  String get projectNameRequired => _t(
+    'Введите название проекта',
+    'Enter a project name',
+    'Geben Sie einen Projektnamen ein',
+  );
+  String pixels(int width, int height) => '$width × $height px';
+  String get createProject =>
+      _t('Создать проект', 'Create project', 'Projekt erstellen');
+
+  // ---------------------------------------------------------------------------
+  // Editor tools and brushes
+  // ---------------------------------------------------------------------------
+
+  String get undo => _t('Отменить', 'Undo', 'Rückgängig');
+  String get redo => _t('Вернуть', 'Redo', 'Wiederholen');
+  String get editorMore => _t('Ещё', 'More', 'Mehr');
+  String get fingerDrawing =>
+      _t('Пальцы рисуют', 'Finger drawing', 'Finger zeichnen');
+  String get onlyStylus => _t('Только стилус', 'Stylus only', 'Nur Stift');
+  String get clearCanvas =>
+      _t('Очистить холст', 'Clear canvas', 'Leinwand leeren');
+  String get clearCanvasTitle =>
+      _t('Очистить холст?', 'Clear canvas?', 'Leinwand leeren?');
+  String get clearCanvasBody => _t(
+    'Незаблокированные слои будут очищены. Это действие можно отменить.',
+    'Unlocked layers will be cleared. You can undo this action.',
+    'Entsperrte Ebenen werden geleert. Dies kann rückgängig gemacht werden.',
+  );
+  String get color => _t('Цвет', 'Color', 'Farbe');
+  String thickness(int size) =>
+      _t('Толщина $size', 'Size $size', 'Größe $size');
+
+  String toolLabel(EditorTool tool) {
+    return switch (tool) {
+      EditorTool.pencil => _t('Карандаш', 'Pencil', 'Bleistift'),
+      EditorTool.ink => _t('Ручка', 'Ink pen', 'Tintenstift'),
+      EditorTool.marker => _t('Маркер', 'Marker', 'Marker'),
+      EditorTool.highlighter => _t('Хайлайтер', 'Highlighter', 'Textmarker'),
+      EditorTool.airbrush => _t('Аэрограф', 'Airbrush', 'Airbrush'),
+      EditorTool.pixel => _t('Пиксель', 'Pixel', 'Pixel'),
+      EditorTool.eraser => _t('Ластик', 'Eraser', 'Radierer'),
+      EditorTool.eyedropper => _t('Пипетка', 'Eyedropper', 'Pipette'),
+    };
+  }
+
+  String get brush => _t('Кисть', 'Brush', 'Pinsel');
+  String get brushSettings =>
+      _t('Настройки кисти', 'Brush settings', 'Pinsel-Einstellungen');
+  String get size => _t('Размер', 'Size', 'Größe');
+  String get opacity => _t('Непрозрачность', 'Opacity', 'Deckkraft');
+  String get hardness => _t('Жёсткость', 'Hardness', 'Härte');
+  String get smoothing => _t('Стабилизация', 'Stabilizer', 'Stabilisator');
+  String get spacing => _t('Интервал', 'Spacing', 'Abstand');
+  String get pressure => _t('Нажим', 'Pressure', 'Druck');
+  String get pressureHint => _t(
+    'Работает со стилусом; мышь и палец рисуют с полным нажимом.',
+    'Works with a stylus; mouse and finger draw at full pressure.',
+    'Funktioniert mit Stift; Maus und Finger zeichnen mit vollem Druck.',
+  );
+  String get tilt => _t('Наклон', 'Tilt', 'Neigung');
+  String get tiltHint => _t(
+    'Реагирует на наклон совместимого стилуса.',
+    'Responds to tilt on supported styluses.',
+    'Reagiert auf die Neigung unterstützter Stifte.',
+  );
+  String get resetBrush =>
+      _t('Сбросить кисть', 'Reset brush', 'Pinsel zurücksetzen');
+  String get presets => _t('Пресеты', 'Presets', 'Voreinstellungen');
+  String get recent => _t('Недавние', 'Recent', 'Zuletzt verwendet');
+  String get recentBrushes =>
+      _t('Недавние кисти', 'Recent brushes', 'Zuletzte Pinsel');
+  String get brushPreview =>
+      _t('Предпросмотр кисти', 'Brush preview', 'Pinselvorschau');
+  String get hardnessPixelUnavailable => _t(
+    'Для пиксельной кисти жёсткость не используется.',
+    'Hardness is not used by the pixel brush.',
+    'Die Härte wird vom Pixelpinsel nicht verwendet.',
+  );
+
+  String presetLabel(String id, String fallback) {
+    return switch (id) {
+      'pencil_soft' => _t(
+        'Мягкий карандаш',
+        'Soft pencil',
+        'Weicher Bleistift',
+      ),
+      'pencil_hard' => _t(
+        'Твёрдый карандаш',
+        'Hard pencil',
+        'Harter Bleistift',
+      ),
+      'ink_fine' => _t('Тонкая ручка', 'Fine ink', 'Feine Tinte'),
+      'ink_bold' => _t('Жирная ручка', 'Bold ink', 'Kräftige Tinte'),
+      'marker_broad' => _t('Широкий маркер', 'Broad marker', 'Breiter Marker'),
+      'highlighter' => _t('Хайлайтер', 'Highlighter', 'Textmarker'),
+      'airbrush_soft' => _t(
+        'Мягкий аэрограф',
+        'Soft airbrush',
+        'Weicher Airbrush',
+      ),
+      'pixel' => _t('Пиксельная кисть', 'Pixel brush', 'Pixelpinsel'),
+      _ => fallback,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Color picker
+  // ---------------------------------------------------------------------------
+
+  String get colorPicker => _t('Выбор цвета', 'Color picker', 'Farbauswahl');
+  String get hex => 'HEX';
+  String get invalidHex =>
+      _t('Неверный HEX-код', 'Invalid HEX code', 'Ungültiger HEX-Code');
+  String get pickFromCanvas => _t(
+    'Взять цвет с холста',
+    'Pick color from canvas',
+    'Farbe von der Leinwand nehmen',
+  );
+  String get eyedropperActive => _t(
+    'Нажмите на холст, чтобы взять цвет',
+    'Tap the canvas to pick a color',
+    'Tippen Sie auf die Leinwand, um eine Farbe zu wählen',
+  );
+  String get transparentPixel => _t(
+    'Здесь прозрачный пиксель',
+    'That pixel is transparent',
+    'Dieses Pixel ist transparent',
+  );
+  String get recentColors =>
+      _t('Недавние цвета', 'Recent colors', 'Zuletzt verwendete Farben');
+  String get favoriteColors =>
+      _t('Избранные цвета', 'Favorite colors', 'Favoritenfarben');
+  String get addToFavorites => _t(
+    'Добавить в избранное',
+    'Add to favorites',
+    'Zu Favoriten hinzufügen',
+  );
+  String get removeFromFavorites => _t(
+    'Удалить из избранного',
+    'Remove from favorites',
+    'Aus Favoriten entfernen',
+  );
+  String get palettes => _t('Палитры', 'Palettes', 'Paletten');
+  String get newPalette =>
+      _t('Новая палитра', 'New palette', 'Neue Palette');
+  String get renamePalette =>
+      _t('Переименовать палитру', 'Rename palette', 'Palette umbenennen');
+  String get deletePalette =>
+      _t('Удалить палитру', 'Delete palette', 'Palette löschen');
+  String get paletteName =>
+      _t('Название палитры', 'Palette name', 'Palettenname');
+  String get addColor => _t('Добавить цвет', 'Add color', 'Farbe hinzufügen');
+  String get removeColor => _t('Удалить цвет', 'Remove color', 'Farbe entfernen');
+  String paletteTitle(String id, String fallback) {
+    return switch (id) {
+      'basic' => _t('Базовая', 'Basic', 'Basis'),
+      'pastel' => _t('Пастель', 'Pastel', 'Pastell'),
+      'sketching' => _t('Наброски', 'Sketching', 'Skizzieren'),
+      _ => fallback,
+    };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Layers
+  // ---------------------------------------------------------------------------
+
+  String get layers => _t('Слои', 'Layers', 'Ebenen');
+  String get layer => _t('Слой', 'Layer', 'Ebene');
+  String get activeLayer => _t('Активный слой', 'Active layer', 'Aktive Ebene');
+  String layerNumber(int index) =>
+      _t('Слой $index', 'Layer $index', 'Ebene $index');
+  String get addLayer => _t('Добавить слой', 'Add layer', 'Ebene hinzufügen');
+  String get duplicateLayer =>
+      _t('Дублировать слой', 'Duplicate layer', 'Ebene duplizieren');
+  String get renameLayer =>
+      _t('Переименовать слой', 'Rename layer', 'Ebene umbenennen');
+  String get deleteLayer => _t('Удалить слой', 'Delete layer', 'Ebene löschen');
+  String get clearLayer => _t('Очистить слой', 'Clear layer', 'Ebene leeren');
+  String get mergeDown =>
+      _t('Объединить слой вниз', 'Merge down', 'Nach unten zusammenführen');
+  String get layerOpacity =>
+      _t('Непрозрачность слоя', 'Layer opacity', 'Ebenendeckkraft');
+  String get showLayer => _t('Показать слой', 'Show layer', 'Ebene anzeigen');
+  String get hideLayer => _t('Скрыть слой', 'Hide layer', 'Ebene ausblenden');
+  String get lockLayer =>
+      _t('Заблокировать слой', 'Lock layer', 'Ebene sperren');
+  String get unlockLayer =>
+      _t('Разблокировать слой', 'Unlock layer', 'Ebene entsperren');
+  String get layerHidden => _t(
+    'Активный слой скрыт',
+    'The active layer is hidden',
+    'Die aktive Ebene ist ausgeblendet',
+  );
+  String get layerLocked => _t(
+    'Активный слой заблокирован',
+    'The active layer is locked',
+    'Die aktive Ebene ist gesperrt',
+  );
+  String get lastLayerCannotDelete => _t(
+    'Нельзя удалить единственный слой',
+    'The last layer cannot be deleted',
+    'Die letzte Ebene kann nicht gelöscht werden',
+  );
+  String get moveLayerUp =>
+      _t('Поднять слой', 'Move layer up', 'Ebene nach oben');
+  String get moveLayerDown =>
+      _t('Опустить слой', 'Move layer down', 'Ebene nach unten');
+  String get dragToReorder => _t(
+    'Перетащите, чтобы изменить порядок',
+    'Drag to reorder',
+    'Ziehen zum Sortieren',
+  );
+  String get renameLayerTitle =>
+      _t('Название слоя', 'Layer name', 'Ebenenname');
+  String deleteLayerTitle(String name) =>
+      _t('Удалить «$name»?', 'Delete “$name”?', '„$name“ löschen?');
+  String deleteLayerBody(String name) => _t(
+    'Слой и его содержимое будут удалены. Действие можно отменить.',
+    'The layer and its contents will be removed. You can undo this.',
+    'Die Ebene und ihr Inhalt werden entfernt. Dies kann rückgängig gemacht werden.',
+  );
+  String clearLayerTitle(String name) =>
+      _t('Очистить «$name»?', 'Clear “$name”?', '„$name“ leeren?');
+  String get clearLayerBody => _t(
+    'Содержимое слоя будет удалено. Действие можно отменить.',
+    'The layer contents will be removed. You can undo this.',
+    'Der Inhalt der Ebene wird entfernt. Dies kann rückgängig gemacht werden.',
+  );
+  String get mergeDownTitle =>
+      _t('Объединить слои?', 'Merge layers?', 'Ebenen zusammenführen?');
+  String get mergeDownBody => _t(
+    'Верхний слой будет объединён с нижним. Действие можно отменить.',
+    'The upper layer will be merged into the one below. You can undo this.',
+    'Die obere Ebene wird mit der darunterliegenden zusammengeführt. Dies kann rückgängig gemacht werden.',
+  );
+  String get mergeSuccess =>
+      _t('Слои объединены', 'Layers merged', 'Ebenen zusammengeführt');
+  String get mergeNoLayerBelow => _t(
+    'Под этим слоем нет другого слоя',
+    'There is no layer below this one',
+    'Unter dieser Ebene gibt es keine weitere Ebene',
+  );
+  String get mergeRequiresOpaque => _t(
+    'Объединение доступно только для слоёв с непрозрачностью 100%',
+    'Merge is only available when both layers are 100% opaque',
+    'Zusammenführen ist nur bei 100 % deckenden Ebenen möglich',
+  );
+  String get mergeUpperContainsEraser => _t(
+    'Верхний слой содержит ластик; объединение изменило бы рисунок',
+    'The upper layer contains eraser strokes; merging would change the artwork',
+    'Die obere Ebene enthält Radierer-Striche; Zusammenführen würde das Bild verändern',
+  );
+  String get mergeHidden => _t(
+    'Сначала сделайте оба слоя видимыми',
+    'Make both layers visible first',
+    'Machen Sie zuerst beide Ebenen sichtbar',
+  );
+  String get mergeLocked => _t(
+    'Сначала разблокируйте оба слоя',
+    'Unlock both layers first',
+    'Entsperren Sie zuerst beide Ebenen',
+  );
+
+  // ---------------------------------------------------------------------------
+  // Zoom
+  // ---------------------------------------------------------------------------
+
+  String get zoom => _t('Масштаб', 'Zoom', 'Zoom');
+  String get zoomIn => _t('Увеличить', 'Zoom in', 'Vergrößern');
+  String get zoomOut => _t('Уменьшить', 'Zoom out', 'Verkleinern');
+  // --- Cloud sync (Google Drive) ---
+  String get syncTitle => _t('Синхронизация', 'Sync', 'Synchronisierung');
+  String get syncDescription => _t(
+    'Необязательно. Проекты хранятся в скрытой папке вашего Google Диска, доступной только этому приложению. Без входа всё работает офлайн.',
+    'Optional. Projects are stored in a hidden Google Drive folder that only this app can access. Everything works offline without signing in.',
+    'Optional. Projekte liegen in einem versteckten Google-Drive-Ordner, auf den nur diese App zugreift. Ohne Anmeldung funktioniert alles offline.',
+  );
+  String get syncSignIn =>
+      _t('Войти через Google', 'Sign in with Google', 'Mit Google anmelden');
+  String get syncSignOut => _t('Выйти', 'Sign out', 'Abmelden');
+  String get syncSignOutHint => _t(
+    'Локальные проекты сохранятся.',
+    'Local projects are kept.',
+    'Lokale Projekte bleiben erhalten.',
+  );
+  String get syncNow =>
+      _t('Синхронизировать', 'Sync now', 'Jetzt synchronisieren');
+  String syncSignedInAs(String account) => _t(
+    'Вход выполнен: $account',
+    'Signed in as $account',
+    'Angemeldet als $account',
+  );
+  String get syncSignedOutLabel =>
+      _t('Вход не выполнен', 'Not signed in', 'Nicht angemeldet');
+  String get syncStateIdle => _t('Всё синхронизировано', 'Up to date', 'Aktuell');
+  String get syncStateSyncing =>
+      _t('Синхронизация…', 'Syncing…', 'Synchronisiere…');
+  String get syncStateOffline => _t(
+    'Нет сети. Изменения отправятся позже.',
+    'Offline. Changes will sync later.',
+    'Offline. Änderungen werden später synchronisiert.',
+  );
+  String get syncStateError =>
+      _t('Ошибка синхронизации', 'Sync error', 'Synchronisierungsfehler');
+  String get syncStateAuthRequired => _t(
+    'Нужно войти снова',
+    'Please sign in again',
+    'Bitte erneut anmelden',
+  );
+  String get syncUnavailablePlatform => _t(
+    'Вход через Google пока недоступен на этой платформе.',
+    'Google sign-in is not available on this platform yet.',
+    'Google-Anmeldung ist auf dieser Plattform noch nicht verfügbar.',
+  );
+  String get syncUnavailableNotConfigured => _t(
+    'Вход через Google не настроен в этой сборке (нет client ID).',
+    'Google sign-in is not configured in this build (missing client ID).',
+    'Google-Anmeldung ist in diesem Build nicht konfiguriert (Client-ID fehlt).',
+  );
+  String get syncSignInFailed =>
+      _t('Не удалось войти', 'Sign-in failed', 'Anmeldung fehlgeschlagen');
+  String get projectSyncSynced =>
+      _t('Синхронизировано', 'Synced', 'Synchronisiert');
+  String get projectSyncSyncing =>
+      _t('Синхронизация…', 'Syncing…', 'Synchronisiere…');
+  String get projectSyncOffline => _t('Офлайн', 'Offline', 'Offline');
+  String get projectSyncError => _t('Ошибка', 'Error', 'Fehler');
+  String get conflictSuffix => _t('конфликт', 'conflict', 'Konflikt');
+
+  String get rotationReset =>
+      _t('Сбросить поворот', 'Reset rotation', 'Drehung zurücksetzen');
+  String get zoomFit =>
+      _t('Вписать в экран', 'Fit to screen', 'An Bildschirm anpassen');
+  String get zoomReset => _t(
+    'Сбросить масштаб (100%)',
+    'Reset zoom (100%)',
+    'Zoom zurücksetzen (100 %)',
+  );
+  String zoomPercent(int percent) => '$percent%';
+
+  // ---------------------------------------------------------------------------
+  // Saving / status
+  // ---------------------------------------------------------------------------
+
+  String get saved => _t(
+    'Все изменения сохранены',
+    'All changes saved',
+    'Alle Änderungen gespeichert',
+  );
+  String get saving => _t('Сохранение…', 'Saving…', 'Wird gespeichert…');
+  String get unsaved => _t(
+    'Есть несохранённые изменения',
+    'Unsaved changes',
+    'Ungespeicherte Änderungen',
+  );
+  String get saveStatusFailed =>
+      _t('Ошибка сохранения', 'Save failed', 'Speichern fehlgeschlagen');
+  String lastSaved(DateTime time) {
+    final local = time.toLocal();
+    final d = local.day.toString().padLeft(2, '0');
+    final m = local.month.toString().padLeft(2, '0');
+    final y = local.year.toString();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
+    final ss = local.second.toString().padLeft(2, '0');
+    final formatted = '$d.$m.$y, $hh:$mm:$ss';
+    return _t(
+      'Последнее сохранение: $formatted',
+      'Last saved: $formatted',
+      'Zuletzt gespeichert: $formatted',
+    );
+  }
+
+  String get save => _t('Сохранить', 'Save', 'Speichern');
+  String get saveFailed => _t(
+    'Не удалось сохранить проект',
+    'Could not save the project',
+    'Projekt konnte nicht gespeichert werden',
+  );
+  String get saveBeforeExitFailed => _t(
+    'Проект не сохранён. Выйти без сохранения?',
+    'The project could not be saved. Exit without saving?',
+    'Das Projekt konnte nicht gespeichert werden. Ohne Speichern beenden?',
+  );
+  String get exitWithoutSaving => _t(
+    'Выйти без сохранения',
+    'Exit without saving',
+    'Ohne Speichern beenden',
+  );
+  String get stay => _t('Остаться', 'Stay', 'Bleiben');
+  String get renameProject =>
+      _t('Переименовать проект', 'Rename project', 'Projekt umbenennen');
+  String get projectName =>
+      _t('Название проекта', 'Project name', 'Projektname');
+
+  // ---------------------------------------------------------------------------
+  // Export
+  // ---------------------------------------------------------------------------
+
+  String get exportPng => 'PNG';
+  String get exportJpeg => 'JPEG';
+  String get exportDialogTitle =>
+      _t('Экспорт изображения', 'Export image', 'Bild exportieren');
+  String get exportFormat => _t('Формат', 'Format', 'Format');
+  String get includeBackground =>
+      _t('Включить фон', 'Include background', 'Hintergrund einbeziehen');
+  String get pngTransparencyHint => _t(
+    'Без фона PNG сохранит прозрачность.',
+    'With background disabled the PNG keeps transparency.',
+    'Ohne Hintergrund behält das PNG seine Transparenz.',
+  );
+  String get jpegBackgroundHint => _t(
+    'JPEG не поддерживает прозрачность: прозрачные области станут белыми.',
+    'JPEG has no transparency: transparent areas become white.',
+    'JPEG unterstützt keine Transparenz: transparente Bereiche werden weiß.',
+  );
+  String get exporting => _t('Экспорт…', 'Exporting…', 'Wird exportiert…');
+  String get exportComplete =>
+      _t('Изображение сохранено', 'Image saved', 'Bild gespeichert');
+  String get exportCancelled =>
+      _t('Экспорт отменён', 'Export cancelled', 'Export abgebrochen');
+
+  // ---------------------------------------------------------------------------
+  // Gestures / hints
+  // ---------------------------------------------------------------------------
+
+  String get gestureHintTitle =>
+      _t('Как рисовать', 'How to draw', 'So wird gezeichnet');
+  String get gestureHintBody => _t(
+    'Рисуйте одним пальцем или стилусом.\n'
+        'Двумя пальцами — масштаб и перемещение холста.',
+    'Draw with one finger or a stylus.\n'
+        'Use two fingers to zoom and move the canvas.',
+    'Zeichnen Sie mit einem Finger oder Stift.\n'
+        'Mit zwei Fingern zoomen und die Leinwand verschieben.',
+  );
+  String get gestures => _t('Жесты', 'Gestures', 'Gesten');
+  String get gesturesExtended => _t(
+    '• Один палец / стилус — рисование\n'
+        '• Два пальца — масштаб и перемещение\n'
+        '• Колесо мыши — масштаб вокруг курсора\n'
+        '• Средняя кнопка мыши — перемещение\n'
+        '• Ctrl/Cmd + Z — отмена, Shift + Ctrl/Cmd + Z — повтор\n'
+        '• 1–6 — кисти, E — ластик, I — пипетка',
+    '• One finger / stylus — draw\n'
+        '• Two fingers — zoom and pan\n'
+        '• Mouse wheel — zoom around the cursor\n'
+        '• Middle mouse button — pan\n'
+        '• Ctrl/Cmd + Z — undo, Shift + Ctrl/Cmd + Z — redo\n'
+        '• 1–6 — brushes, E — eraser, I — eyedropper',
+    '• Ein Finger / Stift — zeichnen\n'
+        '• Zwei Finger — zoomen und verschieben\n'
+        '• Mausrad — um den Cursor zoomen\n'
+        '• Mittlere Maustaste — verschieben\n'
+        '• Strg/Cmd + Z — rückgängig, Umschalt + Strg/Cmd + Z — wiederholen\n'
+        '• 1–6 — Pinsel, E — Radierer, I — Pipette',
+  );
+  String get shortcutHint => _t(
+    'Горячие клавиши: 1–6, E, I, +, −, 0',
+    'Shortcuts: 1–6, E, I, +, −, 0',
+    'Tastenkürzel: 1–6, E, I, +, −, 0',
+  );
+
+  // ---------------------------------------------------------------------------
+  // Labels for settings enums
+  // ---------------------------------------------------------------------------
+
+  String themeLabel(AppTheme value) => switch (value) {
+    AppTheme.system => themeSystem,
+    AppTheme.light => themeLight,
+    AppTheme.dark => themeDark,
+    AppTheme.oled => themeOled,
+  };
+
+  String weightLabel(AppWeight value) => switch (value) {
+    AppWeight.regular => weightRegular,
+    AppWeight.bold => weightBold,
+  };
+
+  String accentLabel(AppAccent value) => switch (value) {
+    AppAccent.violet => accentViolet,
+    AppAccent.blue => accentBlue,
+    AppAccent.teal => accentTeal,
+    AppAccent.green => accentGreen,
+    AppAccent.orange => accentOrange,
+    AppAccent.pink => accentPink,
+  };
+}
