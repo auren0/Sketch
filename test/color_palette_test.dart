@@ -16,12 +16,12 @@ void main() {
   });
 
   group('Color history & palettes model', () {
-    test('BrushState deduplicates recentColors and keeps at most 12', () {
+    test('BrushState deduplicates recentColors and keeps at most 20', () {
       var state = BrushState.defaults();
-      for (var i = 0; i < 15; i++) {
+      for (var i = 0; i < 25; i++) {
         state = state.withRecentColor(Color(0xFF000000 + i * 0x010101));
       }
-      expect(state.recentColors.length, equals(12));
+      expect(state.recentColors.length, equals(20));
 
       final top = state.recentColors.last;
       state = state.withRecentColor(top);

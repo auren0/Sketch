@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../editor/drawing_controller.dart';
+import '../editor/shape_geometry.dart';
 import '../export/document_exporter.dart';
 import '../../fluent_icons.dart';
 import '../models/brush.dart';
@@ -19,6 +20,7 @@ import '../theme.dart';
 import 'color_picker_dialog.dart';
 import 'panels/brush_panel.dart';
 import 'panels/layers_panel.dart';
+import 'panels/shape_panel.dart';
 import 'panels/tool_rail.dart';
 import 'panels/zoom_controls.dart';
 import 'settings_page.dart';
@@ -448,6 +450,20 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     if (color != null) controller.setColor(color);
   }
 
+  void _openShapes() {
+    if (controller.shapeKind == null) {
+      controller.setShapeKind(ShapeKind.rectangle);
+    }
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (context) => ShapePanelBody(controller: controller),
+      ),
+    );
+  }
+
   void _toggleBrushPanel() {
     if (_isWide) {
       setState(() {
@@ -844,6 +860,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                               onColorTap: _openColorPicker,
                               onBrushSettings: _toggleBrushPanel,
                               onLayers: _toggleLayersPanel,
+                              onShapes: _openShapes,
                               brushSettingsOpen: _panel == _EditorPanel.brush,
                               layersOpen: _panel == _EditorPanel.layers,
                             ),
@@ -872,6 +889,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                                 onColorTap: _openColorPicker,
                                 onBrushSettings: _toggleBrushPanel,
                                 onLayers: _toggleLayersPanel,
+                                onShapes: _openShapes,
                               ),
                             ],
                           ),
@@ -1823,6 +1841,7 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       _lastDrawTilt = _tilt(event);
       controller.extendStroke(
         docPoint,
+        constrain: HardwareKeyboard.instance.isShiftPressed,
         pressure: _lastDrawPressure,
         tilt: _lastDrawTilt,
       );
@@ -1862,6 +1881,7 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
         documentPoint: controller.viewport.toDocument(event.localPosition),
         pressure: _pressure(event),
         tilt: _tilt(event),
+        constrain: HardwareKeyboard.instance.isShiftPressed,
       );
       _drawPointer = null;
       _drawKind = null;
@@ -2181,6 +2201,10 @@ class _CursorPainter extends CustomPainter {
     if (!controller.document.bounds.contains(documentPoint)) return;
     if (controller.selectedTool == EditorTool.eyedropper) {
       _paintEyedropper(canvas, position);
+      return;
+    }
+    if (controller.shapeKind != null) {
+      _paintEyedropper(canvas, position); // Plain crosshair.
       return;
     }
 

@@ -111,6 +111,15 @@ class BrushPanelBody extends StatelessWidget {
                 max: 1,
                 onChanged: controller.setBrushSmoothing,
               ),
+              if (brush.tool != EditorTool.eraser && !isPixel)
+                _PanelSlider(
+                  label: s.stabilization,
+                  display: '${controller.stabilization.round()}',
+                  value: controller.stabilization,
+                  min: 0,
+                  max: 100,
+                  onChanged: controller.setStabilization,
+                ),
               _PanelSlider(
                 label: s.spacing,
                 display: brush.spacing.toStringAsFixed(2),

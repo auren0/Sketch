@@ -87,6 +87,8 @@ void main() {
 
         // Toggle a SwitchListTile inside the panel
         final switchTile = find.byType(SwitchListTile).first;
+        await tester.ensureVisible(switchTile);
+        await tester.pumpAndSettle();
         await tester.tap(switchTile);
         await tester.pumpAndSettle();
 

@@ -22,6 +22,7 @@ Future<ColorPickerResult?> showColorPicker(
   required List<Color> recentColors,
   ColorPaletteState? paletteState,
   ValueChanged<ColorPaletteState>? onPaletteChanged,
+  bool allowCanvasPick = true,
 }) {
   return showDialog<ColorPickerResult>(
     context: context,
@@ -30,6 +31,7 @@ Future<ColorPickerResult?> showColorPicker(
       recentColors: recentColors,
       paletteState: paletteState,
       onPaletteChanged: onPaletteChanged,
+      allowCanvasPick: allowCanvasPick,
     ),
   );
 }
@@ -40,8 +42,10 @@ class _ColorPickerDialog extends StatefulWidget {
     required this.recentColors,
     this.paletteState,
     this.onPaletteChanged,
+    this.allowCanvasPick = true,
   });
 
+  final bool allowCanvasPick;
   final Color current;
   final List<Color> recentColors;
   final ColorPaletteState? paletteState;
@@ -77,45 +81,20 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
     Navigator.pop(context, ColorPickerResult.color(color));
   }
 
-  Future<String?> _promptPaletteName(
-    AppStrings s, {
+  Future<String?> _promptPaletteName({
     required String title,
     String initial = '',
   }) {
-    final controller = TextEditingController(text: initial);
     return showDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: InputDecoration(labelText: s.paletteName),
-          onSubmitted: (value) {
-            if (value.trim().isNotEmpty) Navigator.pop(ctx, value.trim());
-          },
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(s.cancel),
-          ),
-          FilledButton(
-            onPressed: () {
-              final text = controller.text.trim();
-              if (text.isNotEmpty) Navigator.pop(ctx, text);
-            },
-            child: Text(s.apply),
-          ),
-        ],
-      ),
-    ).whenComplete(controller.dispose);
+      builder: (_) => _PaletteNameDialog(title: title, initial: initial),
+    );
   }
 
   Future<void> _createPalette(AppStrings s) async {
     final palettes = _paletteState;
     if (palettes == null) return;
-    final name = await _promptPaletteName(s, title: s.newPalette);
+    final name = await _promptPaletteName(title: s.newPalette);
     if (!mounted || name == null) return;
     _updatePalettes(
       palettes.createPalette(newId(), name, initialColors: [_color]),
@@ -126,7 +105,6 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
     final palettes = _paletteState;
     if (palettes == null || palette.isBuiltIn) return;
     final name = await _promptPaletteName(
-      s,
       title: s.renamePalette,
       initial: palette.name,
     );
@@ -320,17 +298,18 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
                 ),
               ],
               const SizedBox(height: 16),
-              SizedBox(
-                width: double.infinity,
-                child: OutlinedButton.icon(
-                  onPressed: () => Navigator.pop(
-                    context,
-                    const ColorPickerResult.pickFromCanvas(),
+              if (widget.allowCanvasPick)
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () => Navigator.pop(
+                      context,
+                      const ColorPickerResult.pickFromCanvas(),
+                    ),
+                    icon: const Icon(FluentIcons.eyedropper_24_regular),
+                    label: Text(s.pickFromCanvas),
                   ),
-                  icon: const Icon(FluentIcons.eyedropper_24_regular),
-                  label: Text(s.pickFromCanvas),
                 ),
-              ),
               const SizedBox(height: 18),
               Row(
                 mainAxisAlignment: MainAxisAlignment.end,
@@ -369,6 +348,55 @@ class _ColorPickerDialogState extends State<_ColorPickerDialog> {
     final parsed = int.tryParse(value, radix: 16);
     if (parsed == null) return null;
     return Color(0xFF000000 | parsed);
+  }
+}
+
+/// Owns its text controller so it lives until the closing animation ends.
+class _PaletteNameDialog extends StatefulWidget {
+  const _PaletteNameDialog({required this.title, required this.initial});
+
+  final String title;
+  final String initial;
+
+  @override
+  State<_PaletteNameDialog> createState() => _PaletteNameDialogState();
+}
+
+class _PaletteNameDialogState extends State<_PaletteNameDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initial,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _controller.text.trim();
+    if (name.isNotEmpty) Navigator.pop(context, name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return AlertDialog(
+      title: Text(widget.title),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: InputDecoration(labelText: s.paletteName),
+        onSubmitted: (_) => _submit(),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: Text(s.cancel),
+        ),
+        FilledButton(onPressed: _submit, child: Text(s.apply)),
+      ],
+    );
   }
 }
 

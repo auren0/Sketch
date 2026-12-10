@@ -326,7 +326,25 @@ class AppStrings {
   String get size => _t('Размер', 'Size', 'Größe');
   String get opacity => _t('Непрозрачность', 'Opacity', 'Deckkraft');
   String get hardness => _t('Жёсткость', 'Hardness', 'Härte');
-  String get smoothing => _t('Стабилизация', 'Stabilizer', 'Stabilisator');
+  String get smoothing => _t('Сглаживание', 'Smoothing', 'Glättung');
+  String get stabilization =>
+      _t('Стабилизация', 'Stabilization', 'Stabilisierung');
+  String get shapes => _t('Фигуры', 'Shapes', 'Formen');
+  String get shapeLine => _t('Линия', 'Line', 'Linie');
+  String get shapeRectangle => _t('Прямоугольник', 'Rectangle', 'Rechteck');
+  String get shapeEllipse => _t('Эллипс', 'Ellipse', 'Ellipse');
+  String get shapeTriangle => _t('Треугольник', 'Triangle', 'Dreieck');
+  String get strokeWidth =>
+      _t('Толщина контура', 'Stroke width', 'Konturstärke');
+  String get shapeFill => _t('Заливка', 'Fill', 'Füllung');
+  String get fillColor => _t('Цвет заливки', 'Fill color', 'Füllfarbe');
+  String get sameAsStroke =>
+      _t('Как у контура', 'Same as outline', 'Wie die Kontur');
+  String get constrainShape => _t(
+    'Ровные пропорции / 45° (Shift)',
+    'Equal sides / 45° (Shift)',
+    'Gleiche Seiten / 45° (Umschalt)',
+  );
   String get spacing => _t('Интервал', 'Spacing', 'Abstand');
   String get pressure => _t('Нажим', 'Pressure', 'Druck');
   String get pressureHint => _t(
@@ -407,19 +425,15 @@ class AppStrings {
       _t('Недавние цвета', 'Recent colors', 'Zuletzt verwendete Farben');
   String get favoriteColors =>
       _t('Избранные цвета', 'Favorite colors', 'Favoritenfarben');
-  String get addToFavorites => _t(
-    'Добавить в избранное',
-    'Add to favorites',
-    'Zu Favoriten hinzufügen',
-  );
+  String get addToFavorites =>
+      _t('Добавить в избранное', 'Add to favorites', 'Zu Favoriten hinzufügen');
   String get removeFromFavorites => _t(
     'Удалить из избранного',
     'Remove from favorites',
     'Aus Favoriten entfernen',
   );
   String get palettes => _t('Палитры', 'Palettes', 'Paletten');
-  String get newPalette =>
-      _t('Новая палитра', 'New palette', 'Neue Palette');
+  String get newPalette => _t('Новая палитра', 'New palette', 'Neue Palette');
   String get renamePalette =>
       _t('Переименовать палитру', 'Rename palette', 'Palette umbenennen');
   String get deletePalette =>
@@ -427,7 +441,8 @@ class AppStrings {
   String get paletteName =>
       _t('Название палитры', 'Palette name', 'Palettenname');
   String get addColor => _t('Добавить цвет', 'Add color', 'Farbe hinzufügen');
-  String get removeColor => _t('Удалить цвет', 'Remove color', 'Farbe entfernen');
+  String get removeColor =>
+      _t('Удалить цвет', 'Remove color', 'Farbe entfernen');
   String paletteTitle(String id, String fallback) {
     return switch (id) {
       'basic' => _t('Базовая', 'Basic', 'Basis'),
@@ -569,7 +584,8 @@ class AppStrings {
   );
   String get syncSignedOutLabel =>
       _t('Вход не выполнен', 'Not signed in', 'Nicht angemeldet');
-  String get syncStateIdle => _t('Всё синхронизировано', 'Up to date', 'Aktuell');
+  String get syncStateIdle =>
+      _t('Всё синхронизировано', 'Up to date', 'Aktuell');
   String get syncStateSyncing =>
       _t('Синхронизация…', 'Syncing…', 'Synchronisiere…');
   String get syncStateOffline => _t(
@@ -579,11 +595,8 @@ class AppStrings {
   );
   String get syncStateError =>
       _t('Ошибка синхронизации', 'Sync error', 'Synchronisierungsfehler');
-  String get syncStateAuthRequired => _t(
-    'Нужно войти снова',
-    'Please sign in again',
-    'Bitte erneut anmelden',
-  );
+  String get syncStateAuthRequired =>
+      _t('Нужно войти снова', 'Please sign in again', 'Bitte erneut anmelden');
   String get syncUnavailablePlatform => _t(
     'Вход через Google пока недоступен на этой платформе.',
     'Google sign-in is not available on this platform yet.',

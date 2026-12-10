@@ -183,6 +183,29 @@ class StrokeSampler {
   }
 }
 
+/// Lazy-rope input stabilizer: the pen tip is towed by the pointer on a rope of
+/// [radius] document pixels, so jitter shorter than the rope never reaches the
+/// path. Applied to raw input before sampling, so preview and committed strokes
+/// are the same. The caller finishes at the raw pointer to catch up.
+class StrokeStabilizer {
+  StrokeStabilizer({required this.radius, required Offset start})
+    : _position = start;
+
+  final double radius;
+  Offset _position;
+
+  Offset get position => _position;
+
+  Offset follow(Offset pointer) {
+    final delta = pointer - _position;
+    final distance = delta.distance;
+    if (distance > radius) {
+      _position += delta * ((distance - radius) / distance);
+    }
+    return _position;
+  }
+}
+
 double _lerp(double start, double end, double t) {
   return start + (end - start) * t;
 }

@@ -298,6 +298,46 @@ final List<BrushPreset> builtInBrushPresets = [
   ),
 ];
 
+/// Settings of the geometric shapes tool.
+@immutable
+class ShapeSettings {
+  const ShapeSettings({this.width = 5, this.fill = false, this.fillColor});
+
+  /// Outline width in document pixels.
+  final double width;
+  final bool fill;
+
+  /// Null fills with the outline colour.
+  final Color? fillColor;
+
+  ShapeSettings copyWith({double? width, bool? fill}) {
+    return ShapeSettings(
+      width: (width ?? this.width)
+          .clamp(BrushSpec.minSize, BrushSpec.maxSize)
+          .toDouble(),
+      fill: fill ?? this.fill,
+      fillColor: fillColor,
+    );
+  }
+
+  ShapeSettings withFillColor(Color? color) {
+    return ShapeSettings(width: width, fill: fill, fillColor: color);
+  }
+
+  Map<String, dynamic> toJson() {
+    return {'width': width, 'fill': fill, 'fillColor': fillColor?.toARGB32()};
+  }
+
+  factory ShapeSettings.fromJson(Object? json) {
+    if (json is! Map) return const ShapeSettings();
+    final color = json['fillColor'];
+    return ShapeSettings(
+      fill: json['fill'] == true,
+      fillColor: color is num ? Color(color.toInt()) : null,
+    ).copyWith(width: _double(json['width'], 5));
+  }
+}
+
 /// Persisted brush configuration shared by all projects.
 @immutable
 class BrushState {
@@ -305,7 +345,15 @@ class BrushState {
     required this.specs,
     required this.recentColors,
     required this.recentBrushes,
+    this.stabilization = 0,
+    this.shapes = const ShapeSettings(),
   });
+
+  static const int maxRecentColors = 20;
+
+  /// Input stabilization 0..100 for drawing brushes; 0 follows the pointer.
+  final double stabilization;
+  final ShapeSettings shapes;
 
   final Map<EditorTool, BrushSpec> specs;
   final List<Color> recentColors;
@@ -335,8 +383,14 @@ class BrushState {
     Map<EditorTool, BrushSpec>? specs,
     List<Color>? recentColors,
     List<BrushSpec>? recentBrushes,
+    double? stabilization,
+    ShapeSettings? shapes,
   }) {
     return BrushState(
+      stabilization: (stabilization ?? this.stabilization)
+          .clamp(0.0, 100.0)
+          .toDouble(),
+      shapes: shapes ?? this.shapes,
       specs: specs ?? this.specs,
       recentColors: recentColors ?? this.recentColors,
       recentBrushes: recentBrushes ?? this.recentBrushes,
@@ -353,7 +407,9 @@ class BrushState {
       opaque,
       ...recentColors.where((item) => item.toARGB32() != opaque.toARGB32()),
     ];
-    return copyWith(recentColors: next.take(12).toList(growable: false));
+    return copyWith(
+      recentColors: next.take(maxRecentColors).toList(growable: false),
+    );
   }
 
   BrushState withRecentBrush(BrushSpec spec) {
@@ -367,6 +423,8 @@ class BrushState {
   Map<String, dynamic> toJson() {
     return {
       'version': 1,
+      'stabilization': stabilization,
+      'shapes': shapes.toJson(),
       'specs': {
         for (final entry in specs.entries) entry.key.name: entry.value.toJson(),
       },
@@ -425,8 +483,15 @@ class BrushState {
 
     return BrushState(
       specs: specs,
-      recentColors: colors.isEmpty ? base.recentColors : colors,
+      recentColors: colors.isEmpty
+          ? base.recentColors
+          : colors.take(maxRecentColors).toList(growable: false),
       recentBrushes: brushes,
+      stabilization: _double(
+        json['stabilization'],
+        0,
+      ).clamp(0.0, 100.0).toDouble(),
+      shapes: ShapeSettings.fromJson(json['shapes']),
     );
   }
 }

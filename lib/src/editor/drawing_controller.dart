@@ -15,6 +15,7 @@ import '../rendering/document_renderer.dart';
 import '../rendering/stroke_renderer.dart';
 import 'canvas_viewport.dart';
 import 'history.dart';
+import 'shape_geometry.dart';
 import 'stroke_input.dart';
 
 /// Repaint-only signal. Pointer samples ping this notifier so the canvas can
@@ -29,13 +30,19 @@ class _ActiveStroke {
     required this.brush,
     required this.seed,
     required this.sampler,
+    required this.lastPointer,
+    this.stabilizer,
   }) : random = StrokeRandom(seed);
 
   final String layerId;
   final BrushSpec brush;
   final int seed;
   final StrokeSampler sampler;
+  final StrokeStabilizer? stabilizer;
   final StrokeRandom random;
+
+  /// Last raw pointer position; the stroke end catches up to it.
+  ui.Offset lastPointer;
 
   final List<ui.Picture> chunkPictures = [];
   ui.Image? bakedChunksImage;
@@ -52,6 +59,33 @@ class _ActiveStroke {
     }
     chunkPictures.clear();
   }
+}
+
+class _ActiveShape {
+  _ActiveShape({
+    required this.layerId,
+    required this.kind,
+    required this.start,
+    required this.color,
+    required this.settings,
+  }) : end = start;
+
+  final String layerId;
+  final ShapeKind kind;
+  final ui.Offset start;
+  final ui.Color color;
+  final ShapeSettings settings;
+  ui.Offset end;
+  bool constrain = false;
+
+  List<Stroke> strokes() => ShapeGeometry.strokes(
+    kind: kind,
+    start: start,
+    end: constrain ? ShapeGeometry.constrain(kind, start, end) : end,
+    color: color,
+    width: settings.width,
+    fillColor: settings.fill ? settings.fillColor ?? color : null,
+  );
 }
 
 class _LayerCache {
@@ -101,6 +135,9 @@ class DrawingController extends ChangeNotifier {
   static const int maxRasterDimension = 2560;
   static const int minStrokesForRasterCache = 32;
 
+  /// Rope length in screen pixels at stabilization 100.
+  static const double maxStabilizerRadius = 40;
+
   final CanvasViewport _viewport = CanvasViewport();
   final CanvasInvalidation canvasTick = CanvasInvalidation();
   final HistoryManager<SketchDocument> _history =
@@ -117,6 +154,9 @@ class DrawingController extends ChangeNotifier {
   EditorTool _lastDrawingTool = EditorTool.ink;
   EditorTool _lastBrushTool = EditorTool.ink;
   _ActiveStroke? _active;
+  _ActiveShape? _activeShape;
+  ShapeKind? _shapeKind;
+  bool _shapeConstrain = false;
   int _documentVersion = 0;
   int _brushVersion = 0;
   int _paletteVersion = 0;
@@ -153,7 +193,17 @@ class DrawingController extends ChangeNotifier {
   String? get nextUndoLabel => _history.nextUndoLabel;
   String? get nextRedoLabel => _history.nextRedoLabel;
 
-  bool get isDrawing => _active != null;
+  bool get isDrawing => _active != null || _activeShape != null;
+
+  /// The selected shape while the shapes tool is active.
+  ShapeKind? get shapeKind =>
+      _selectedTool == EditorTool.eyedropper ? null : _shapeKind;
+  ShapeSettings get shapeSettings => _brushes.shapes;
+
+  /// Touch-friendly equivalent of holding Shift.
+  bool get shapeConstrain => _shapeConstrain;
+
+  double get stabilization => _brushes.stabilization;
   bool get isPickingColor => _pickingColor;
 
   /// While true the editor uses bounded raster snapshots for static layers.
@@ -306,8 +356,36 @@ class DrawingController extends ChangeNotifier {
   // Tools and brushes
   // ---------------------------------------------------------------------------
 
+  void setShapeKind(ShapeKind kind) {
+    _shapeKind = kind;
+    if (!_selectedTool.isBrush) _selectedTool = _lastBrushTool;
+    _lastDrawingTool = _selectedTool;
+    notifyListeners();
+  }
+
+  void setShapeSettings(ShapeSettings settings) {
+    _brushes = _brushes.copyWith(shapes: settings);
+    _brushVersion++;
+    notifyListeners();
+  }
+
+  void setShapeConstrain(bool value) {
+    if (_shapeConstrain == value) return;
+    _shapeConstrain = value;
+    notifyListeners();
+  }
+
+  void setStabilization(double value) {
+    _brushes = _brushes.copyWith(stabilization: value);
+    _brushVersion++;
+    notifyListeners();
+  }
+
   void setTool(EditorTool tool) {
-    if (_selectedTool == tool) return;
+    // The eyedropper is a detour: the shapes tool resumes after picking.
+    final leavesShapes = tool != EditorTool.eyedropper && _shapeKind != null;
+    if (_selectedTool == tool && !leavesShapes) return;
+    if (leavesShapes) _shapeKind = null;
     _selectedTool = tool;
     if (tool.isDrawingTool) _lastDrawingTool = tool;
     if (tool.isBrush) _lastBrushTool = tool;
@@ -343,6 +421,12 @@ class DrawingController extends ChangeNotifier {
   }
 
   void adjustBrushSize(double factor) {
+    if (shapeKind != null) {
+      setShapeSettings(
+        shapeSettings.copyWith(width: shapeSettings.width * factor),
+      );
+      return;
+    }
     setBrushSize(currentBrush.size * factor);
   }
 
@@ -388,6 +472,7 @@ class DrawingController extends ChangeNotifier {
     final color = preserveColor ? _brushes.specFor(tool).color : spec.color;
     _brushes = _brushes.withSpec(spec.copyWith(color: color));
     _selectedTool = tool;
+    _shapeKind = null;
     _lastDrawingTool = tool;
     _lastBrushTool = tool;
     _brushVersion++;
@@ -437,6 +522,20 @@ class DrawingController extends ChangeNotifier {
         (_selectedTool.isDrawingTool ? _selectedTool : _lastDrawingTool);
     if (tool == EditorTool.eyedropper) return false;
 
+    final shape = toolOverride == null ? shapeKind : null;
+    if (shape != null) {
+      _activeShape = _ActiveShape(
+        layerId: activeLayer!.id,
+        kind: shape,
+        start: documentPoint,
+        color: currentColor,
+        settings: shapeSettings,
+      );
+      _beginInteractivePreview();
+      canvasTick.ping();
+      return true;
+    }
+
     final brush = _brushes.specFor(tool);
     final sampler = StrokeSampler(
       smoothing: brush.smoothing,
@@ -449,6 +548,18 @@ class DrawingController extends ChangeNotifier {
       brush: brush,
       seed: _seedFor(documentPoint),
       sampler: sampler,
+      lastPointer: documentPoint,
+      stabilizer:
+          stabilization > 0 &&
+              tool != EditorTool.eraser &&
+              tool != EditorTool.pixel
+          ? StrokeStabilizer(
+              // Screen-sized, so it feels the same at every zoom level.
+              radius:
+                  stabilization / 100 * maxStabilizerRadius / _viewport.scale,
+              start: documentPoint,
+            )
+          : null,
     );
     _beginInteractivePreview();
     canvasTick.ping();
@@ -459,10 +570,24 @@ class DrawingController extends ChangeNotifier {
     ui.Offset documentPoint, {
     double pressure = 1,
     double tilt = 0,
+    bool constrain = false,
   }) {
+    final shape = _activeShape;
+    if (shape != null) {
+      shape
+        ..end = documentPoint
+        ..constrain = constrain || _shapeConstrain;
+      canvasTick.ping();
+      return;
+    }
     final active = _active;
     if (active == null) return;
-    active.sampler.add(documentPoint, pressure, tilt);
+    active.lastPointer = documentPoint;
+    active.sampler.add(
+      active.stabilizer?.follow(documentPoint) ?? documentPoint,
+      pressure,
+      tilt,
+    );
     _checkAirbrushChunking(active);
     canvasTick.ping();
   }
@@ -474,7 +599,11 @@ class DrawingController extends ChangeNotifier {
   }) {
     final active = _active;
     if (active == null || active.brush.tool != EditorTool.airbrush) return;
-    active.sampler.addStationary(documentPoint, pressure, tilt);
+    active.sampler.addStationary(
+      active.stabilizer?.position ?? documentPoint,
+      pressure,
+      tilt,
+    );
     _checkAirbrushChunking(active);
     canvasTick.ping();
   }
@@ -558,49 +687,76 @@ class DrawingController extends ChangeNotifier {
     ui.Offset? documentPoint,
     double pressure = 1,
     double tilt = 0,
+    bool constrain = false,
   }) {
+    final shape = _activeShape;
+    if (shape != null) {
+      shape
+        ..end = documentPoint ?? shape.end
+        ..constrain = constrain || _shapeConstrain;
+      _activeShape = null;
+      _commitStrokes(shape.layerId, shape.strokes(), 'Shape');
+      return;
+    }
     final active = _active;
     if (active == null) return;
 
     if (documentPoint != null) {
       active.sampler.finish(documentPoint, pressure, tilt);
+    } else if (active.stabilizer != null && active.points.isNotEmpty) {
+      final last = active.points.last;
+      active.sampler.finish(active.lastPointer, last.pressure, last.tilt);
     }
 
-    if (active.points.isEmpty) {
-      active.dispose();
-      _active = null;
-      canvasTick.ping();
-      return;
-    }
-
-    final layer = _document.layerById(active.layerId);
-    if (layer == null) {
-      active.dispose();
-      _active = null;
-      canvasTick.ping();
-      return;
-    }
-
-    final stroke = Stroke.fromBrush(
-      id: newStrokeId(),
-      brush: active.brush,
-      seed: active.seed,
-      points: List<StrokePoint>.of(active.points),
+    final strokes = [
+      if (active.points.isNotEmpty)
+        Stroke.fromBrush(
+          id: newStrokeId(),
+          brush: active.brush,
+          seed: active.seed,
+          points: List<StrokePoint>.of(active.points),
+        ),
+    ];
+    _active = null;
+    active.dispose();
+    _commitStrokes(
+      active.layerId,
+      strokes,
+      'Stroke',
+      recentBrush: active.brush,
     );
+  }
 
-    final newStrokes = List<Stroke>.unmodifiable([...layer.strokes, stroke]);
+  /// Appends [strokes] to a layer as one undo step.
+  void _commitStrokes(
+    String layerId,
+    List<Stroke> strokes,
+    String label, {
+    BrushSpec? recentBrush,
+  }) {
+    final layer = _document.layerById(layerId);
+    if (layer == null || strokes.isEmpty) {
+      _scheduleQualityRefresh();
+      canvasTick.ping();
+      return;
+    }
+
+    final newStrokes = List<Stroke>.unmodifiable([
+      ...layer.strokes,
+      ...strokes,
+    ]);
     final newLayer = layer.copyWith(strokes: newStrokes);
     final nextDocument = _document
         .withLayer(newLayer)
         .copyWith(updatedAt: DateTime.now());
 
-    _history.record(_document, 'Stroke');
+    _history.record(_document, label);
     _document = nextDocument;
 
     final cache = _caches[layer.id];
     if (cache != null && identical(cache.strokesRef, layer.strokes)) {
       cache.strokesRef = newStrokes;
-      cache.pending.add(stroke);
+      cache.pending.addAll(strokes);
       if (cache.pending.length >= cacheCompactionThreshold) {
         _rebuildCache(newLayer, cache);
       }
@@ -609,10 +765,10 @@ class DrawingController extends ChangeNotifier {
     }
 
     _documentVersion++;
-    _brushes = _brushes.withRecentBrush(active.brush);
-    _brushVersion++;
-    active.dispose();
-    _active = null;
+    if (recentBrush != null) {
+      _brushes = _brushes.withRecentBrush(recentBrush);
+      _brushVersion++;
+    }
 
     _scheduleQualityRefresh();
     canvasTick.ping();
@@ -620,14 +776,22 @@ class DrawingController extends ChangeNotifier {
   }
 
   void cancelStroke() {
-    if (_active == null) return;
+    if (!isDrawing) return;
     _active?.dispose();
     _active = null;
+    _activeShape = null;
     _scheduleQualityRefresh();
     canvasTick.ping();
   }
 
   void paintActiveStroke(ui.Canvas canvas) {
+    final shape = _activeShape;
+    if (shape != null) {
+      for (final stroke in shape.strokes()) {
+        StrokeRenderer.paint(canvas, stroke);
+      }
+      return;
+    }
     final active = _active;
     if (active == null || active.points.isEmpty) return;
 
@@ -717,7 +881,7 @@ class DrawingController extends ChangeNotifier {
     if (!layer.visible || layer.opacity <= 0.001) return;
     final cache = _ensureCache(layer);
     final isActive = layer.id == _document.activeLayerId;
-    final hasActiveStroke = isActive && _active != null;
+    final hasActiveStroke = isActive && isDrawing;
 
     // During pan/zoom/rotate a light layer would otherwise be re-tessellated
     // from vectors every frame. Snapshot it once; released after the gesture.

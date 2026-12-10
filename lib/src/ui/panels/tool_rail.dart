@@ -15,6 +15,7 @@ class ToolRail extends StatelessWidget {
     required this.onColorTap,
     required this.onBrushSettings,
     required this.onLayers,
+    required this.onShapes,
     this.brushSettingsOpen = false,
     this.layersOpen = false,
   });
@@ -24,6 +25,7 @@ class ToolRail extends StatelessWidget {
   final VoidCallback onColorTap;
   final VoidCallback onBrushSettings;
   final VoidCallback onLayers;
+  final VoidCallback onShapes;
   final bool brushSettingsOpen;
   final bool layersOpen;
 
@@ -54,16 +56,26 @@ class ToolRail extends StatelessWidget {
         SketchIconButton(
           icon: iconForTool(tool),
           tooltip: '${s.toolLabel(tool)}  •  ${_shortcut(tool)}',
-          selected: controller.selectedTool == tool,
+          selected:
+              controller.shapeKind == null && controller.selectedTool == tool,
           size: compact ? 42 : 46,
           onTap: () => controller.setTool(tool),
         ),
       SketchIconButton(
         icon: FluentIcons.eraser_24_regular,
         tooltip: '${s.toolLabel(EditorTool.eraser)}  •  E',
-        selected: controller.selectedTool == EditorTool.eraser,
+        selected:
+            controller.shapeKind == null &&
+            controller.selectedTool == EditorTool.eraser,
         size: compact ? 42 : 46,
         onTap: () => controller.setTool(EditorTool.eraser),
+      ),
+      SketchIconButton(
+        icon: Icons.category_outlined,
+        tooltip: s.shapes,
+        selected: controller.shapeKind != null,
+        size: compact ? 42 : 46,
+        onTap: onShapes,
       ),
       SketchIconButton(
         icon: FluentIcons.eyedropper_24_regular,
