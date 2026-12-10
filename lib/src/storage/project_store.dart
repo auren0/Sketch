@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/brush.dart';
 import '../models/color_palette.dart';
 import '../models/document.dart';
+import '../models/raster.dart';
 
 String _encodeProjectJson(Map<String, dynamic> jsonMap) => jsonEncode(jsonMap);
 
@@ -22,6 +23,8 @@ int _documentPointCount(SketchDocument project) {
   return total;
 }
 
+final RegExp _assetReference = RegExp(r'"asset":"([0-9a-f]{64})"');
+
 /// Versioned project storage.
 ///
 /// On native platforms (Windows, macOS, Linux, Android, iOS), projects are stored
@@ -31,6 +34,10 @@ int _documentPointCount(SketchDocument project) {
 ///
 /// On Web (or headless test environments), storage uses `SharedPreferences` with
 /// per-project keys.
+///
+/// Projects with images, blend modes or alpha lock are format v4 and live in `<id>.sketch4`, which older
+/// builds do not list (they would treat the file as damaged); the images are in
+/// `<id>.assets/`, one file per SHA-256, each written once.
 ///
 /// Existing projects in the legacy `liniya_projects_v1` SharedPreferences store are
 /// automatically migrated on first load, verified, and safely backed up without
@@ -124,6 +131,15 @@ class ProjectStore {
     });
   }
 
+  /// Removes images that neither [open] nor any saved version of it uses, such
+  /// as undone fills. Call when a project is opened, before it has history.
+  Future<void> collectGarbage(SketchDocument open) {
+    return _enqueue(() => _backend.collectGarbage(open))
+        .catchError((Object error) {
+          debugPrint('Could not clean up images of ${open.id}: $error');
+        });
+  }
+
   Future<void> delete(String id) {
     final announce = !_inSyncWrite;
     return _enqueue(() => _backend.delete(id)).then((_) {
@@ -147,6 +163,8 @@ abstract interface class _ProjectStorageBackend {
   Future<void> save(SketchDocument project);
 
   Future<void> delete(String id);
+
+  Future<void> collectGarbage(SketchDocument open);
 
   Future<SketchDocument?> loadOne(
     String id, {
@@ -229,72 +247,148 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
     );
 
     // 2. Load all project files from the directory.
+    final ids = <String>{
+      for (final entity in dir.listSync())
+        if (entity is File) ?_projectIdOf(entity.path),
+    };
+
     final projects = <SketchDocument>[];
-    final files = dir.listSync();
-
-    for (final entity in files) {
-      if (entity is! File || !entity.path.endsWith('.sketch')) continue;
-      final file = entity;
-
-      SketchDocument? doc;
-      String? jsonContent;
-
-      try {
-        jsonContent = await file.readAsString();
-        final decoded = jsonDecode(jsonContent);
-        if (decoded is Map) {
-          doc = SketchDocument.fromJson(
-            Map<String, dynamic>.from(decoded),
-            fallbackName: fallbackName,
-            defaultLayerName: defaultLayerName,
-          );
-        }
-      } catch (error) {
-        debugPrint('Primary project file damaged (${file.path}): $error');
-      }
-
-      // If primary file failed, attempt recovery from .bak file.
-      if (doc == null) {
-        final bakFile = File('${file.path}.bak');
-        if (await bakFile.exists()) {
-          try {
-            debugPrint('Attempting crash recovery from ${bakFile.path}...');
-            jsonContent = await bakFile.readAsString();
-            final decoded = jsonDecode(jsonContent);
-            if (decoded is Map) {
-              doc = SketchDocument.fromJson(
-                Map<String, dynamic>.from(decoded),
-                fallbackName: fallbackName,
-                defaultLayerName: defaultLayerName,
-              );
-              // Restore primary file from valid backup.
-              await bakFile.copy(file.path);
-              debugPrint('Successfully recovered project from backup.');
-            }
-          } catch (bakError) {
-            debugPrint('Backup file also unreadable: $bakError');
-          }
-        }
-      }
-
-      if (doc == null) {
-        try {
-          final corruptFile = File('${file.path}.corrupt');
-          await file.rename(corruptFile.path);
-          debugPrint(
-            'Isolated unrecoverable project file to ${corruptFile.path}',
-          );
-        } catch (_) {}
-      }
-
-      if (doc != null && jsonContent != null) {
-        projects.add(doc);
-        _lastSavedJsonById[doc.id] = jsonContent;
-      }
+    for (final id in ids) {
+      final doc = await _loadNewest(
+        dir,
+        id,
+        fallbackName: fallbackName,
+        defaultLayerName: defaultLayerName,
+        isolateDamaged: true,
+      );
+      if (doc != null) projects.add(doc);
     }
 
     projects.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return projects;
+  }
+
+  static String? _projectIdOf(String path) {
+    final name = path.substring(path.lastIndexOf(RegExp(r'[/\\]')) + 1);
+    for (final suffix in const ['.sketch', '.sketch4']) {
+      if (name.endsWith(suffix)) {
+        return name.substring(0, name.length - suffix.length);
+      }
+    }
+    return null;
+  }
+
+  /// Reads `<id>.sketch4` and `<id>.sketch`; if both exist the newer wins.
+  Future<SketchDocument?> _loadNewest(
+    Directory dir,
+    String id, {
+    required String fallbackName,
+    required String defaultLayerName,
+    required bool isolateDamaged,
+  }) async {
+    SketchDocument? best;
+    String? bestJson;
+    for (final suffix in const ['sketch4', 'sketch']) {
+      final file = File('${dir.path}/$id.$suffix');
+      if (!await file.exists()) continue;
+
+      SketchDocument? doc;
+      String? json;
+      // The primary file first, then crash recovery from its backup.
+      for (final source in [file, File('${file.path}.bak')]) {
+        if (!await source.exists()) continue;
+        try {
+          final text = await source.readAsString();
+          final decoded = jsonDecode(text);
+          if (decoded is! Map) continue;
+          doc = SketchDocument.fromJson(
+            Map<String, dynamic>.from(decoded),
+            fallbackName: fallbackName,
+            defaultLayerName: defaultLayerName,
+            resolveAsset: (hash) =>
+                RasterAsset(hash, loader: () => _readAsset(dir, id, hash)),
+          );
+          json = text;
+          if (source.path != file.path && isolateDamaged) {
+            // Restore primary file from valid backup.
+            await source.copy(file.path);
+            debugPrint('Recovered project from ${source.path}.');
+          }
+          break;
+        } catch (error) {
+          debugPrint('Project file damaged (${source.path}): $error');
+        }
+      }
+
+      if (doc == null) {
+        if (isolateDamaged) {
+          try {
+            await file.rename('${file.path}.corrupt');
+            debugPrint('Isolated unrecoverable project ${file.path}.corrupt');
+          } catch (_) {}
+        }
+        continue;
+      }
+      if (best == null || doc.updatedAt.isAfter(best.updatedAt)) {
+        best = doc;
+        bestJson = json;
+      }
+    }
+    if (best != null && isolateDamaged) _lastSavedJsonById[id] = bestJson!;
+    return best;
+  }
+
+  static Future<Uint8List?> _readAsset(
+    Directory dir,
+    String id,
+    String hash,
+  ) async {
+    final file = File('${dir.path}/$id.assets/$hash');
+    return await file.exists() ? file.readAsBytes() : null;
+  }
+
+  /// Images are immutable and named by content, so each is written only once,
+  /// before the project file that refers to it.
+  Future<void> _writeAssets(Directory dir, SketchDocument project) async {
+    final folder = Directory('${dir.path}/${project.id}.assets');
+    for (final asset in project.rasterAssets.values) {
+      final file = File('${folder.path}/${asset.hash}');
+      if (await file.exists()) continue;
+      final bytes = await asset.read();
+      if (bytes == null) {
+        // Already missing before this save: keep the reference and move on.
+        if (_lastSavedJsonById[project.id]?.contains(asset.hash) ?? false) {
+          continue;
+        }
+        throw FileSystemException('Image data is unavailable', file.path);
+      }
+      await folder.create(recursive: true);
+      final tmp = File('${file.path}.tmp');
+      await tmp.writeAsBytes(bytes, flush: true);
+      await tmp.rename(file.path);
+    }
+  }
+
+  @override
+  Future<void> collectGarbage(SketchDocument open) async {
+    final dir = await _getDirectory();
+    if (dir == null) return;
+    final folder = Directory('${dir.path}/${open.id}.assets');
+    if (!await folder.exists()) return;
+
+    final used = {...open.rasterAssets.keys};
+    for (final name in ['sketch4', 'sketch4.bak']) {
+      final file = File('${dir.path}/${open.id}.$name');
+      if (!await file.exists()) continue;
+      final text = await file.readAsString();
+      used.addAll(_assetReference.allMatches(text).map((m) => m.group(1)!));
+    }
+
+    await for (final entity in folder.list()) {
+      final name = entity.path.substring(entity.parent.path.length + 1);
+      if (entity is File && !used.contains(name)) await entity.delete();
+    }
+    if (await folder.list().isEmpty) await folder.delete();
   }
 
   Future<void> _migrateLegacyIfNeeded({
@@ -308,7 +402,7 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
 
       if (legacy == null || legacy.isEmpty) {
         final existingFiles = targetDir.listSync().where(
-          (e) => e is File && e.path.endsWith('.sketch'),
+          (e) => e is File && _projectIdOf(e.path) != null,
         );
         final backup = prefs.getStringList(ProjectStore.backupKey);
         if (existingFiles.isEmpty) {
@@ -396,9 +490,12 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
       return;
     }
 
-    final file = File('${dir.path}/${project.id}.sketch');
-    final tmpFile = File('${dir.path}/${project.id}.sketch.tmp');
-    final bakFile = File('${dir.path}/${project.id}.sketch.bak');
+    final protected = project.needsProtectedFormat;
+    if (project.hasRaster) await _writeAssets(dir, project);
+    final suffix = protected ? 'sketch4' : 'sketch';
+    final file = File('${dir.path}/${project.id}.$suffix');
+    final tmpFile = File('${file.path}.tmp');
+    final bakFile = File('${file.path}.bak');
 
     // 1. Write to temporary file with flush to guarantee persistence.
     await tmpFile.writeAsString(encoded, flush: true);
@@ -415,6 +512,25 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
 
     await tmpFile.rename(file.path);
     _lastSavedJsonById[project.id] = encoded;
+
+    // Only one of the two formats may stay readable.
+    final base = '${dir.path}/${project.id}';
+    if (protected) {
+      // Keep the last vector-only version aside instead of deleting it.
+      final vector = File('$base.sketch');
+      if (await vector.exists()) {
+        await _deleteIfExists(File('$base.sketch.v3backup'));
+        await vector.rename('$base.sketch.v3backup');
+      }
+      await _deleteIfExists(File('$base.sketch.bak'));
+    } else {
+      await _deleteIfExists(File('$base.sketch4'));
+      await _deleteIfExists(File('$base.sketch4.bak'));
+    }
+  }
+
+  static Future<void> _deleteIfExists(File file) async {
+    if (await file.exists()) await file.delete();
   }
 
   @override
@@ -431,20 +547,13 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
         defaultLayerName: defaultLayerName,
       );
     }
-    final file = File('${dir.path}/$id.sketch');
-    if (!await file.exists()) return null;
-    try {
-      final decoded = jsonDecode(await file.readAsString());
-      if (decoded is! Map) return null;
-      return SketchDocument.fromJson(
-        Map<String, dynamic>.from(decoded),
-        fallbackName: fallbackName,
-        defaultLayerName: defaultLayerName,
-      );
-    } catch (error) {
-      debugPrint('Could not read project $id: $error');
-      return null;
-    }
+    return _loadNewest(
+      dir,
+      id,
+      fallbackName: fallbackName,
+      defaultLayerName: defaultLayerName,
+      isolateDamaged: false,
+    );
   }
 
   @override
@@ -454,25 +563,23 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
       return _fallback().delete(id);
     }
 
-    final file = File('${dir.path}/$id.sketch');
-    final tmpFile = File('${dir.path}/$id.sketch.tmp');
-    final bakFile = File('${dir.path}/$id.sketch.bak');
-
-    if (await file.exists()) {
+    for (final suffix in const [
+      'sketch',
+      'sketch.tmp',
+      'sketch.bak',
+      'sketch.v3backup',
+      'sketch4',
+      'sketch4.tmp',
+      'sketch4.bak',
+    ]) {
       try {
-        await file.delete();
+        await _deleteIfExists(File('${dir.path}/$id.$suffix'));
       } catch (_) {}
     }
-    if (await tmpFile.exists()) {
-      try {
-        await tmpFile.delete();
-      } catch (_) {}
-    }
-    if (await bakFile.exists()) {
-      try {
-        await bakFile.delete();
-      } catch (_) {}
-    }
+    try {
+      final assets = Directory('${dir.path}/$id.assets');
+      if (await assets.exists()) await assets.delete(recursive: true);
+    } catch (_) {}
 
     _lastSavedJsonById.remove(id);
   }
@@ -535,7 +642,8 @@ class _WebProjectStorage implements _ProjectStorageBackend {
 
   @override
   Future<void> save(SketchDocument project) async {
-    final jsonMap = project.toJson();
+    // Images are embedded here; browser quotas (about 5 MB) apply.
+    final jsonMap = await project.toPortableJson(requireAll: false);
     final encoded = !kIsWeb && _documentPointCount(project) >= 500
         ? await compute(_encodeProjectJson, jsonMap)
         : jsonEncode(jsonMap);
@@ -547,10 +655,16 @@ class _WebProjectStorage implements _ProjectStorageBackend {
     );
     index.add(project.id);
 
-    await prefs.setString('$_projectPrefix${project.id}', encoded);
+    if (!await prefs.setString('$_projectPrefix${project.id}', encoded)) {
+      throw StateError('Project does not fit in browser storage');
+    }
     await prefs.setStringList(_indexKey, index.toList());
     _lastSavedJsonById[project.id] = encoded;
   }
+
+  /// Embedded images disappear with the entry that holds them.
+  @override
+  Future<void> collectGarbage(SketchDocument open) async {}
 
   @override
   Future<SketchDocument?> loadOne(

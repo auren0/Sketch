@@ -5,15 +5,20 @@ import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 
+import '../import/image_import.dart';
 import '../models/brush.dart';
 import '../models/color_palette.dart';
 import '../models/document.dart';
 import '../models/ids.dart';
 import '../models/layer.dart';
+import '../models/raster.dart';
 import '../models/stroke.dart';
 import '../rendering/document_renderer.dart';
+import '../rendering/raster_images.dart';
 import '../rendering/stroke_renderer.dart';
+import 'bucket_fill.dart';
 import 'canvas_viewport.dart';
+import 'layer_merge.dart';
 import 'history.dart';
 import 'shape_geometry.dart';
 import 'stroke_input.dart';
@@ -102,15 +107,57 @@ class _LayerCache {
   /// below the normal raster-cache thresholds). Released after the gesture.
   bool previewOnly = false;
   final List<Stroke> pending = [];
+
+  /// Snapshot of [base] in the physical pixels of the view [screenView], drawn
+  /// 1:1 so that it is as sharp as the vectors.
+  ui.Image? screen;
+  Object? screenView;
+
+  void releaseScreen() {
+    screen?.dispose();
+    screen = null;
+    screenView = null;
+  }
+
+  void dispose() {
+    base?.dispose();
+    image?.dispose();
+    releaseScreen();
+  }
 }
 
 enum LayerMergeResult {
   success,
   noLayerBelow,
-  requiresOpaqueLayers,
-  upperContainsEraser,
   layerHidden,
   layerLocked,
+
+  /// There is nothing to merge.
+  nothing,
+  busy,
+
+  /// The drawing changed while the layers were being flattened.
+  outdated,
+  overBudget,
+
+  /// The canvas is too large to be turned into an image.
+  tooLarge,
+}
+
+/// Outcome of a bucket fill or image import.
+enum RasterResult {
+  success,
+
+  /// Success, but the image was reduced to fit the limits.
+  downscaled,
+  nothing,
+  blocked,
+  busy,
+
+  /// The drawing changed while the fill was being computed.
+  outdated,
+  overBudget,
+  unsupported,
 }
 
 /// Central editor state.
@@ -125,6 +172,7 @@ class DrawingController extends ChangeNotifier {
     _viewport.setDocumentSize(document.width, document.height);
     _lastZoomPercent = _viewport.zoomPercent;
     zoomPercentNotifier = ValueNotifier<int>(_lastZoomPercent);
+    unawaited(_loadImages());
   }
 
   static const int cacheCompactionThreshold = 64;
@@ -133,6 +181,19 @@ class DrawingController extends ChangeNotifier {
   /// without bound. Larger documents fall back to vector picture replay.
   static const int maxRasterCacheBytes = 128 * 1024 * 1024;
   static const int maxRasterDimension = 2560;
+
+  /// Screen snapshots of all layers together; desktop screens are larger.
+  static int get maxScreenCacheBytes {
+    final mobile =
+        defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS;
+    return (mobile ? 96 : 256) * 1024 * 1024;
+  }
+
+  /// Above these a layer keeps only its raster snapshot. Airbrush particles
+  /// make huge display lists; other brushes are far cheaper.
+  static const int _airbrushPointLimit = 8000;
+  static const int _vectorPointLimit = 200000;
   static const int minStrokesForRasterCache = 32;
 
   /// Rope length in screen pixels at stabilization 100.
@@ -156,6 +217,15 @@ class DrawingController extends ChangeNotifier {
   _ActiveStroke? _active;
   _ActiveShape? _activeShape;
   ShapeKind? _shapeKind;
+  bool _fillTool = false;
+  bool _selectTool = false;
+  bool _disposed = false;
+
+  /// Applies what a tool only previews, before layers are combined.
+  VoidCallback? commitPreview;
+
+  /// True while a fill, an import or a merge is being computed.
+  final ValueNotifier<bool> rasterBusy = ValueNotifier<bool>(false);
   bool _shapeConstrain = false;
   int _documentVersion = 0;
   int _brushVersion = 0;
@@ -164,6 +234,9 @@ class DrawingController extends ChangeNotifier {
   int _cacheRebuildCount = 0;
   bool _pickingColor = false;
   bool _rasterPreview = false;
+
+  /// True from a view change until it settles; screen snapshots wait for that.
+  bool _viewMoving = false;
   Timer? _qualityRefreshTimer;
 
   SketchDocument get document => _document;
@@ -204,6 +277,17 @@ class DrawingController extends ChangeNotifier {
   bool get shapeConstrain => _shapeConstrain;
 
   double get stabilization => _brushes.stabilization;
+
+  /// Whether a tap fills instead of drawing.
+  bool get fillActive => _selectedTool != EditorTool.eyedropper && _fillTool;
+  FillSettings get fillSettings => _brushes.fill;
+
+  /// The selection tool is chosen, possibly with the eyedropper on top of it.
+  bool get selectChosen => _selectTool;
+
+  /// Whether drags select and transform instead of drawing.
+  bool get selectActive =>
+      _selectedTool != EditorTool.eyedropper && _selectTool;
   bool get isPickingColor => _pickingColor;
 
   /// While true the editor uses bounded raster snapshots for static layers.
@@ -289,6 +373,7 @@ class DrawingController extends ChangeNotifier {
   void panBy(ui.Offset screenDelta) {
     if (screenDelta == ui.Offset.zero) return;
     _viewport.panBy(screenDelta);
+    _onViewMoved();
     _beginInteractivePreview();
     _scheduleQualityRefresh();
     canvasTick.ping();
@@ -304,7 +389,15 @@ class DrawingController extends ChangeNotifier {
     _afterViewportChange(forceNotify: true);
   }
 
+  void _onViewMoved() {
+    _viewMoving = true;
+    for (final cache in _caches.values) {
+      cache.releaseScreen();
+    }
+  }
+
   void _afterViewportChange({bool forceNotify = false}) {
+    _onViewMoved();
     _beginInteractivePreview();
     _scheduleQualityRefresh();
     canvasTick.ping();
@@ -332,11 +425,10 @@ class DrawingController extends ChangeNotifier {
   void _scheduleQualityRefresh() {
     _qualityRefreshTimer?.cancel();
     _qualityRefreshTimer = Timer(const Duration(milliseconds: 350), () {
+      _viewMoving = false;
       if (!_rasterPreview) return;
-      // At or below 100% the document-resolution snapshot already matches the
-      // display. Only pay for a vector refresh when upscaling would be visible.
-      final hasPreviewOnly = _caches.values.any((c) => c.previewOnly);
-      if (_viewport.scale <= 1.05 && !hasPreviewOnly) return;
+      // Document-resolution snapshots are not sharp on screen, whatever the
+      // zoom: the display has several physical pixels per logical one.
       _rasterPreview = false;
       _releasePreviewOnlyImages();
       canvasTick.ping();
@@ -356,7 +448,33 @@ class DrawingController extends ChangeNotifier {
   // Tools and brushes
   // ---------------------------------------------------------------------------
 
+  void selectSelectionTool() {
+    _selectTool = true;
+    _fillTool = false;
+    _shapeKind = null;
+    if (!_selectedTool.isBrush) _selectedTool = _lastBrushTool;
+    _lastDrawingTool = _selectedTool;
+    notifyListeners();
+  }
+
+  void selectFill() {
+    _fillTool = true;
+    _selectTool = false;
+    _shapeKind = null;
+    if (!_selectedTool.isBrush) _selectedTool = _lastBrushTool;
+    _lastDrawingTool = _selectedTool;
+    notifyListeners();
+  }
+
+  void setFillSettings(FillSettings settings) {
+    _brushes = _brushes.copyWith(fill: settings);
+    _brushVersion++;
+    notifyListeners();
+  }
+
   void setShapeKind(ShapeKind kind) {
+    _fillTool = false;
+    _selectTool = false;
     _shapeKind = kind;
     if (!_selectedTool.isBrush) _selectedTool = _lastBrushTool;
     _lastDrawingTool = _selectedTool;
@@ -382,10 +500,16 @@ class DrawingController extends ChangeNotifier {
   }
 
   void setTool(EditorTool tool) {
-    // The eyedropper is a detour: the shapes tool resumes after picking.
-    final leavesShapes = tool != EditorTool.eyedropper && _shapeKind != null;
-    if (_selectedTool == tool && !leavesShapes) return;
-    if (leavesShapes) _shapeKind = null;
+    // The eyedropper is a detour: other modes resume after picking.
+    final leavesMode =
+        tool != EditorTool.eyedropper &&
+        (_shapeKind != null || _fillTool || _selectTool);
+    if (_selectedTool == tool && !leavesMode) return;
+    if (leavesMode) {
+      _shapeKind = null;
+      _fillTool = false;
+      _selectTool = false;
+    }
     _selectedTool = tool;
     if (tool.isDrawingTool) _lastDrawingTool = tool;
     if (tool.isBrush) _lastBrushTool = tool;
@@ -473,6 +597,8 @@ class DrawingController extends ChangeNotifier {
     _brushes = _brushes.withSpec(spec.copyWith(color: color));
     _selectedTool = tool;
     _shapeKind = null;
+    _fillTool = false;
+    _selectTool = false;
     _lastDrawingTool = tool;
     _lastBrushTool = tool;
     _brushVersion++;
@@ -531,6 +657,7 @@ class DrawingController extends ChangeNotifier {
         color: currentColor,
         settings: shapeSettings,
       );
+      _viewMoving = false;
       _beginInteractivePreview();
       canvasTick.ping();
       return true;
@@ -561,6 +688,7 @@ class DrawingController extends ChangeNotifier {
             )
           : null,
     );
+    _viewMoving = false;
     _beginInteractivePreview();
     canvasTick.ping();
     return true;
@@ -740,6 +868,11 @@ class DrawingController extends ChangeNotifier {
       canvasTick.ping();
       return;
     }
+    if (layer.alphaLock) {
+      strokes = [
+        for (final s in strokes) s.isEraser ? s : s.copyWith(atop: true),
+      ];
+    }
 
     final newStrokes = List<Stroke>.unmodifiable([
       ...layer.strokes,
@@ -785,6 +918,21 @@ class DrawingController extends ChangeNotifier {
   }
 
   void paintActiveStroke(ui.Canvas canvas) {
+    // Preview alpha lock the way the committed stroke will be painted.
+    final atop =
+        (activeLayer?.alphaLock ?? false) &&
+        _active?.brush.tool != EditorTool.eraser;
+    if (atop) {
+      canvas.saveLayer(
+        _document.bounds,
+        ui.Paint()..blendMode = ui.BlendMode.srcATop,
+      );
+    }
+    _paintActiveContent(canvas);
+    if (atop) canvas.restore();
+  }
+
+  void _paintActiveContent(ui.Canvas canvas) {
     final shape = _activeShape;
     if (shape != null) {
       for (final stroke in shape.strokes()) {
@@ -858,6 +1006,191 @@ class DrawingController extends ChangeNotifier {
   int get activeStrokePointCount => _active?.points.length ?? 0;
   int get activeChunkCount => _active?.chunkPictures.length ?? 0;
 
+  /// Replaces the document with an edit made outside the controller (the
+  /// selection tool) as one undo step.
+  void applyEdit(SketchDocument next, String label) {
+    cancelStroke();
+    _setDocument(next.copyWith(updatedAt: DateTime.now()), historyLabel: label);
+    unawaited(_loadImages());
+  }
+
+  /// Points that undo snapshots of canvas operations may hold together.
+  static const int _canvasHistoryPoints = 4000000;
+
+  /// Applies a crop, resize, flip or rotation as one undo step.
+  void applyCanvas(SketchDocument next) {
+    if (identical(next, _document)) return;
+    cancelStroke();
+    var points = 1;
+    for (final layer in _document.layers) {
+      points += _pointCount(layer);
+    }
+    _setDocument(
+      next.copyWith(updatedAt: DateTime.now()),
+      historyLabel: 'Canvas',
+    );
+    // Each of these rewrites every point, so heavy drawings keep fewer.
+    _history.keepRecent(
+      'Canvas',
+      (_canvasHistoryPoints ~/ points).clamp(2, 60),
+    );
+    unawaited(_loadImages());
+  }
+
+  /// Caches and the view depend on the canvas size.
+  void _followCanvasSize(SketchDocument previous) {
+    if (previous.width == _document.width &&
+        previous.height == _document.height) {
+      return;
+    }
+    _disposeCaches();
+    _viewport.setDocumentSize(_document.width, _document.height);
+    _viewport.fit();
+    _lastZoomPercent = _viewport.zoomPercent;
+    zoomPercentNotifier.value = _lastZoomPercent;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Raster content
+  // ---------------------------------------------------------------------------
+
+  /// Decodes the document's images, then redraws the layers that use them.
+  Future<void> _loadImages() async {
+    final images = RasterImageCache.main;
+    final items = _document.rasterItems.toList();
+    if (items.every((item) => images.isSettled(item.asset.hash))) return;
+    await images.load(items);
+    if (_disposed) return;
+    _disposeCaches();
+    _syncCaches();
+    canvasTick.ping();
+    notifyListeners();
+  }
+
+  void _disposeCaches() {
+    for (final cache in _caches.values) {
+      cache.dispose();
+    }
+    _caches.clear();
+  }
+
+  /// Fills the closed area at [documentPoint] with the current colour.
+  Future<RasterResult> bucketFill(ui.Offset documentPoint) async {
+    if (rasterBusy.value || isDrawing) return RasterResult.busy;
+    if (!canDrawOnActiveLayer) return RasterResult.blocked;
+    if (!_document.bounds.contains(documentPoint)) return RasterResult.nothing;
+
+    rasterBusy.value = true;
+    final version = _documentVersion;
+    final layerId = activeLayer!.id;
+    try {
+      final item = await bucketFillItem(
+        _document,
+        point: documentPoint,
+        color: currentColor,
+        settings: fillSettings,
+      );
+      if (_disposed) return RasterResult.outdated;
+      if (_documentVersion != version || _document.activeLayerId != layerId) {
+        return RasterResult.outdated;
+      }
+      if (item == null) return RasterResult.nothing;
+      if (!_document.rasterAssets.containsKey(item.asset.hash) &&
+          _document.rasterPixels + item.pixelCount > rasterPixelBudget) {
+        return RasterResult.overBudget;
+      }
+      await RasterImageCache.main.load([..._document.rasterItems, item]);
+      if (_disposed || _documentVersion != version) {
+        return RasterResult.outdated;
+      }
+      _commitStrokes(layerId, [item], 'Fill');
+      return RasterResult.success;
+    } finally {
+      if (!_disposed) rasterBusy.value = false;
+    }
+  }
+
+  /// Places an encoded image on a new layer above the active one, fitted to the
+  /// canvas.
+  Future<RasterResult> insertImage(
+    Uint8List bytes, {
+    bool fromClipboard = false,
+    String? layerName,
+  }) async {
+    if (rasterBusy.value || isDrawing) return RasterResult.busy;
+    final remaining = rasterPixelBudget - _document.rasterPixels;
+    if (remaining < 250000) return RasterResult.overBudget;
+
+    rasterBusy.value = true;
+    try {
+      final PreparedImage prepared;
+      try {
+        prepared = await compute(
+          prepareImage,
+          ImageImportRequest(
+            bytes,
+            maxSide: kMaxRasterSide,
+            maxPixels: remaining,
+            allowBmp: fromClipboard,
+          ),
+        );
+      } catch (error) {
+        debugPrint('Image import failed: $error');
+        return RasterResult.unsupported;
+      }
+      if (_disposed) return RasterResult.outdated;
+
+      final turned = prepared.quarterTurns.isOdd;
+      final scale = math.min(
+        _document.width / (turned ? prepared.height : prepared.width),
+        _document.height / (turned ? prepared.width : prepared.height),
+      );
+      final center = _document.bounds.center;
+      final item = RasterItem(
+        id: newId(),
+        asset: RasterAsset.fromBytes(prepared.bytes),
+        width: prepared.width,
+        height: prepared.height,
+        position:
+            center -
+            ui.Offset(prepared.width * scale / 2, prepared.height * scale / 2),
+        scaleX: prepared.mirrored ? -scale : scale,
+        scaleY: scale,
+        rotation: prepared.quarterTurns * math.pi / 2,
+      );
+      await RasterImageCache.main.load([..._document.rasterItems, item]);
+      if (_disposed) return RasterResult.outdated;
+      if (RasterImageCache.main.hasFailed(item.asset.hash)) {
+        return RasterResult.unsupported;
+      }
+
+      final layer = SketchLayer(
+        id: newId(),
+        name: layerName == null
+            ? _nextLayerName()
+            : _uniqueLayerName(layerName),
+        visible: true,
+        locked: false,
+        opacity: 1,
+        strokes: List<Stroke>.unmodifiable([item]),
+      );
+      _setDocument(
+        _document.copyWith(
+          layers: [..._document.layers]
+            ..insert(_document.activeLayerIndex + 1, layer),
+          activeLayerId: layer.id,
+          updatedAt: DateTime.now(),
+        ),
+        historyLabel: 'Insert image',
+      );
+      return prepared.downscaled
+          ? RasterResult.downscaled
+          : RasterResult.success;
+    } finally {
+      if (!_disposed) rasterBusy.value = false;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Layer rendering cache
   // ---------------------------------------------------------------------------
@@ -877,15 +1210,29 @@ class DrawingController extends ChangeNotifier {
   /// its alpha contains the eraser result. Such a layer can be drawn directly,
   /// even with opacity, without an offscreen saveLayer. Layers with pending
   /// strokes or the active in-progress stroke still need isolation.
-  void paintLayer(ui.Canvas canvas, SketchLayer layer) {
+  ///
+  /// With [viewSpace] the canvas carries the editor's view transform, which
+  /// allows drawing from a snapshot made of physical screen pixels.
+  void paintLayer(
+    ui.Canvas canvas,
+    SketchLayer layer, {
+    bool viewSpace = false,
+  }) {
     if (!layer.visible || layer.opacity <= 0.001) return;
     final cache = _ensureCache(layer);
     final isActive = layer.id == _document.activeLayerId;
     final hasActiveStroke = isActive && isDrawing;
+    final screen = viewSpace ? _screenSnapshot(cache) : null;
+
+    if (screen != null && cache.pending.isEmpty && !hasActiveStroke) {
+      _drawScreen(canvas, screen, DocumentRenderer.compositePaint(layer));
+      return;
+    }
 
     // During pan/zoom/rotate a light layer would otherwise be re-tessellated
     // from vectors every frame. Snapshot it once; released after the gesture.
-    if (_rasterPreview &&
+    if (screen == null &&
+        _rasterPreview &&
         cache.image == null &&
         cache.base != null &&
         !hasActiveStroke &&
@@ -894,15 +1241,14 @@ class DrawingController extends ChangeNotifier {
       cache.previewOnly = true;
     }
 
-    if (_rasterPreview &&
+    if (screen == null &&
+        _rasterPreview &&
         cache.image != null &&
         cache.pending.isEmpty &&
         !hasActiveStroke) {
       final image = cache.image!;
-      final paint = ui.Paint()..filterQuality = ui.FilterQuality.low;
-      if (layer.opacity < 0.999) {
-        paint.color = ui.Color.fromRGBO(255, 255, 255, layer.opacity);
-      }
+      final paint = DocumentRenderer.compositePaint(layer)
+        ..filterQuality = ui.FilterQuality.low;
       canvas.drawImageRect(
         image,
         ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
@@ -912,13 +1258,81 @@ class DrawingController extends ChangeNotifier {
       return;
     }
 
-    canvas.saveLayer(
-      _document.bounds,
-      ui.Paint()..color = ui.Color.fromRGBO(255, 255, 255, layer.opacity),
-    );
-    _paintLayerContent(canvas, cache, _rasterPreview);
+    canvas.saveLayer(_document.bounds, DocumentRenderer.compositePaint(layer));
+    if (screen != null) {
+      _drawScreen(canvas, screen, ui.Paint());
+      for (final stroke in cache.pending) {
+        StrokeRenderer.paint(canvas, stroke);
+      }
+    } else {
+      _paintLayerContent(canvas, cache, _rasterPreview);
+    }
     if (hasActiveStroke) paintActiveStroke(canvas);
     canvas.restore();
+  }
+
+  /// The snapshot matching the current view, made on demand while drawing.
+  /// Null while the view moves, without vectors or when over the budget.
+  ui.Image? _screenSnapshot(_LayerCache cache) {
+    final base = cache.base;
+    final size = _viewport.viewSize;
+    if (_viewMoving || base == null || size.isEmpty) return null;
+    final view = (
+      _viewport.origin,
+      _viewport.rotation,
+      _viewport.scale,
+      size,
+      devicePixelRatio,
+    );
+    if (cache.screen != null && cache.screenView == view) return cache.screen;
+    cache.releaseScreen();
+    if (!_rasterPreview) return null;
+
+    final width = (size.width * devicePixelRatio).ceil();
+    final height = (size.height * devicePixelRatio).ceil();
+    var used = 0;
+    for (final other in _caches.values) {
+      if (other.screenView != view) other.releaseScreen();
+      final image = other.screen;
+      if (image != null) used += image.width * image.height * 4;
+    }
+    if (used + width * height * 4 > maxScreenCacheBytes) return null;
+
+    final recorder = ui.PictureRecorder();
+    ui.Canvas(recorder)
+      ..scale(devicePixelRatio)
+      ..translate(_viewport.origin.dx, _viewport.origin.dy)
+      ..rotate(_viewport.rotation)
+      ..scale(_viewport.scale)
+      ..drawPicture(base);
+    final picture = recorder.endRecording();
+    cache.screen = picture.toImageSync(width, height);
+    cache.screenView = view;
+    picture.dispose();
+    return cache.screen;
+  }
+
+  /// Draws a screen snapshot onto a canvas that carries the view transform.
+  void _drawScreen(ui.Canvas canvas, ui.Image image, ui.Paint paint) {
+    final width = image.width.toDouble();
+    final height = image.height.toDouble();
+    canvas
+      ..save()
+      ..scale(1 / _viewport.scale)
+      ..rotate(-_viewport.rotation)
+      ..translate(-_viewport.origin.dx, -_viewport.origin.dy)
+      ..drawImageRect(
+        image,
+        ui.Rect.fromLTWH(0, 0, width, height),
+        ui.Rect.fromLTWH(
+          0,
+          0,
+          width / devicePixelRatio,
+          height / devicePixelRatio,
+        ),
+        paint..filterQuality = ui.FilterQuality.low,
+      )
+      ..restore();
   }
 
   void _paintLayerContent(
@@ -953,17 +1367,17 @@ class DrawingController extends ChangeNotifier {
     return cache;
   }
 
-  int _pointCount(SketchLayer layer) {
+  int _pointCount(SketchLayer layer, [EditorTool? tool]) {
     var count = 0;
     for (final stroke in layer.strokes) {
+      if (tool != null && stroke.tool != tool) continue;
       count += stroke.points.length;
     }
     return count;
   }
 
   void _rebuildCache(SketchLayer layer, _LayerCache cache) {
-    cache.base?.dispose();
-    cache.image?.dispose();
+    cache.dispose();
     cache.base = null;
     cache.image = null;
     cache.previewOnly = false;
@@ -986,7 +1400,8 @@ class DrawingController extends ChangeNotifier {
       cache.image = image;
       // Heavy layers (e.g. 60k-point airbrush strokes) consume hundreds of MB
       // if kept as raw vector display lists alongside the raster snapshot.
-      if (_pointCount(layer) >= 8000) {
+      if (_pointCount(layer, EditorTool.airbrush) >= _airbrushPointLimit ||
+          _pointCount(layer) >= _vectorPointLimit) {
         cache.base?.dispose();
         cache.base = null;
       }
@@ -1025,9 +1440,7 @@ class DrawingController extends ChangeNotifier {
 
     final stale = _caches.keys.where((id) => !liveIds.contains(id)).toList();
     for (final id in stale) {
-      final cache = _caches.remove(id);
-      cache?.base?.dispose();
-      cache?.image?.dispose();
+      _caches.remove(id)?.dispose();
     }
   }
 
@@ -1052,11 +1465,14 @@ class DrawingController extends ChangeNotifier {
   }
 
   void _restoreDocument(SketchDocument document) {
+    final previous = _document;
     _document = document;
+    _followCanvasSize(previous);
     _documentVersion++;
     _syncCaches();
     canvasTick.ping();
     notifyListeners();
+    unawaited(_loadImages());
   }
 
   void beginHistoryGroup(String label) {
@@ -1174,6 +1590,29 @@ class DrawingController extends ChangeNotifier {
     );
   }
 
+  void setLayerBlendMode(String id, LayerBlendMode mode) {
+    final layer = _document.layerById(id);
+    if (layer == null || layer.blendMode == mode) return;
+    _setDocument(
+      _document
+          .withLayer(layer.copyWith(blendMode: mode))
+          .copyWith(updatedAt: DateTime.now()),
+      historyLabel: 'Layer blend mode',
+    );
+  }
+
+  void toggleAlphaLock(String id) {
+    final layer = _document.layerById(id);
+    if (layer == null) return;
+    cancelStroke();
+    _setDocument(
+      _document
+          .withLayer(layer.copyWith(alphaLock: !layer.alphaLock))
+          .copyWith(updatedAt: DateTime.now()),
+      historyLabel: 'Alpha lock',
+    );
+  }
+
   void setLayerOpacity(String id, double opacity, {bool recordHistory = true}) {
     final layer = _document.layerById(id);
     if (layer == null) return;
@@ -1234,38 +1673,129 @@ class DrawingController extends ChangeNotifier {
     if (upper.locked || lower.locked) {
       return LayerMergeResult.layerLocked;
     }
-    if ((upper.opacity - 1).abs() > 0.0001 ||
-        (lower.opacity - 1).abs() > 0.0001) {
-      return LayerMergeResult.requiresOpaqueLayers;
-    }
-    if (upper.strokes.any((stroke) => stroke.isEraser)) {
-      return LayerMergeResult.upperContainsEraser;
-    }
     return LayerMergeResult.success;
   }
 
-  LayerMergeResult mergeDown(String id) {
+  /// Whether the strokes of [layers] can simply be put into one list. Else
+  /// they must become an image to keep their look: blend modes and opacity
+  /// apply to a layer as a whole, and erasers, under-fills or alpha-locked
+  /// strokes of an upper layer would reach into the lower ones.
+  static bool _canJoin(List<SketchLayer> layers) =>
+      layers.every(
+        (l) => l.blendMode == LayerBlendMode.normal && l.opacity > 0.9999,
+      ) &&
+      layers.skip(1).every((l) => !l.needsIsolation);
+
+  /// Whether merging [id] down turns the two layers into an image.
+  bool mergeDownMakesImage(String id) {
+    final index = _document.indexOfLayer(id);
+    return index > 0 &&
+        !_canJoin(_document.layers.sublist(index - 1, index + 1));
+  }
+
+  Future<LayerMergeResult> mergeDown(String id) async {
+    commitPreview?.call();
     final check = previewMergeDown(id);
     if (check != LayerMergeResult.success) return check;
     final index = _document.indexOfLayer(id);
-    final upper = _document.layers[index];
-    final lower = _document.layers[index - 1];
-
-    final merged = lower.copyWith(
-      strokes: List<Stroke>.unmodifiable([...lower.strokes, ...upper.strokes]),
+    return _merge(
+      _document.layers.sublist(index - 1, index + 1),
+      into: _document.layers[index - 1],
+      label: 'Merge layer down',
     );
-    final layers = [..._document.layers];
-    layers[index - 1] = merged;
-    layers.removeAt(index);
-    _setDocument(
-      _document.copyWith(
+  }
+
+  /// Flattens the visible layers into the active one, or, with [copyName],
+  /// into a new top layer while the originals are only hidden.
+  Future<LayerMergeResult> mergeVisible({String? copyName}) async {
+    commitPreview?.call();
+    final visible = [
+      for (final layer in _document.layers)
+        if (layer.visible) layer,
+    ];
+    if (visible.isEmpty) return LayerMergeResult.nothing;
+    if (copyName == null) {
+      if (visible.any((l) => l.locked)) return LayerMergeResult.layerLocked;
+      if (visible.length == 1 && _canJoin(visible)) {
+        return LayerMergeResult.nothing;
+      }
+    }
+    final active = _document.activeLayer;
+    return _merge(
+      visible,
+      into: active != null && active.visible ? active : visible.last,
+      copyName: copyName,
+      label: 'Merge visible',
+    );
+  }
+
+  Future<LayerMergeResult> _merge(
+    List<SketchLayer> sources, {
+    required SketchLayer into,
+    required String label,
+    String? copyName,
+  }) async {
+    if (rasterBusy.value || isDrawing) return LayerMergeResult.busy;
+    final version = _documentVersion;
+    final join = _canJoin(sources);
+    if (!join && math.max(_document.width, _document.height) > kMaxRasterSide) {
+      return LayerMergeResult.tooLarge;
+    }
+
+    rasterBusy.value = true;
+    try {
+      final List<Stroke> strokes;
+      if (join) {
+        strokes = [for (final layer in sources) ...layer.strokes];
+      } else {
+        final item = await flattenLayers(_document, sources);
+        if (_disposed || _documentVersion != version) {
+          return LayerMergeResult.outdated;
+        }
+        strokes = [?item];
+      }
+
+      final merged = SketchLayer(
+        id: copyName == null ? into.id : newId(),
+        name: copyName == null ? into.name : _uniqueLayerName(copyName),
+        visible: true,
+        locked: false,
+        opacity: 1,
+        strokes: List<Stroke>.unmodifiable(strokes),
+        alphaLock: into.alphaLock,
+      );
+      final ids = {for (final layer in sources) layer.id};
+      final layers = copyName == null
+          ? [
+              for (final layer in _document.layers)
+                if (layer.id == into.id)
+                  merged
+                else if (!ids.contains(layer.id))
+                  layer,
+            ]
+          : [
+              for (final layer in _document.layers)
+                ids.contains(layer.id) ? layer.copyWith(visible: false) : layer,
+              merged,
+            ];
+      final next = _document.copyWith(
         layers: layers,
         activeLayerId: merged.id,
         updatedAt: DateTime.now(),
-      ),
-      historyLabel: 'Merge layer down',
-    );
-    return LayerMergeResult.success;
+      );
+      if (next.rasterPixels > rasterPixelBudget &&
+          next.rasterPixels > _document.rasterPixels) {
+        return LayerMergeResult.overBudget;
+      }
+      await RasterImageCache.main.load(next.rasterItems);
+      if (_disposed || _documentVersion != version) {
+        return LayerMergeResult.outdated;
+      }
+      _setDocument(next, historyLabel: label);
+      return LayerMergeResult.success;
+    } finally {
+      if (!_disposed) rasterBusy.value = false;
+    }
   }
 
   /// Accepts indices for the top-to-bottom list shown in the layers panel.
@@ -1357,12 +1887,9 @@ class DrawingController extends ChangeNotifier {
     _history.clear();
     _viewport.setDocumentSize(document.width, document.height);
     if (resetViewport) _viewport.fit();
-    for (final cache in _caches.values) {
-      cache.base?.dispose();
-      cache.image?.dispose();
-    }
-    _caches.clear();
+    _disposeCaches();
     _syncCaches();
+    unawaited(_loadImages());
     _lastZoomPercent = _viewport.zoomPercent;
     zoomPercentNotifier.value = _lastZoomPercent;
     canvasTick.ping();
@@ -1374,6 +1901,7 @@ class DrawingController extends ChangeNotifier {
     final previous = _document;
     _document = next;
     if (historyLabel != null) _history.record(previous, historyLabel);
+    _followCanvasSize(previous);
     _documentVersion++;
     _syncCaches();
     canvasTick.ping();
@@ -1407,11 +1935,13 @@ class DrawingController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    rasterBusy.dispose();
+    RasterImageCache.main.clear();
     _active?.dispose();
     _qualityRefreshTimer?.cancel();
     for (final cache in _caches.values) {
-      cache.base?.dispose();
-      cache.image?.dispose();
+      cache.dispose();
     }
     _caches.clear();
     canvasTick.dispose();

@@ -61,9 +61,7 @@ abstract final class BatchExporter {
         includeBackground: !document.background.transparent,
       ),
       BatchExportFormat.jpeg => DocumentExporter.encodeJpeg(document),
-      BatchExportFormat.sketch => Future<Uint8List>.value(
-        DocumentExporter.encodeProject(document),
-      ),
+      BatchExportFormat.sketch => DocumentExporter.encodeProject(document),
     };
   }
 

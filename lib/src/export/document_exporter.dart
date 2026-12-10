@@ -8,7 +8,9 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:image/image.dart' as img;
 
 import '../models/document.dart';
+import '../models/raster.dart';
 import '../rendering/document_renderer.dart';
+import '../rendering/raster_images.dart';
 
 class ExportException implements Exception {
   ExportException(this.message);
@@ -30,6 +32,7 @@ abstract final class DocumentExporter {
     SketchDocument document, {
     bool includeBackground = true,
   }) async {
+    await _requireImages(document);
     final ratio = _exportRatio(document);
     final image = await DocumentRenderer.renderToImage(
       document,
@@ -51,6 +54,7 @@ abstract final class DocumentExporter {
     SketchDocument document, {
     int quality = 90,
   }) async {
+    await _requireImages(document);
     final ratio = _exportRatio(document);
     final background = document.background.transparent
         ? const ui.Color(0xFFFFFFFF)
@@ -83,8 +87,22 @@ abstract final class DocumentExporter {
     }
   }
 
-  static Uint8List encodeProject(SketchDocument document) {
-    return Uint8List.fromList(utf8.encode(document.toJsonString(pretty: true)));
+  /// A self-contained `.sketch` file, images included.
+  static Future<Uint8List> encodeProject(SketchDocument document) async {
+    final json = await document.toPortableJson();
+    return utf8.encode(const JsonEncoder.withIndent('  ').convert(json));
+  }
+
+  /// A picture with a hole in it must not be exported as if it were complete.
+  static Future<void> _requireImages(SketchDocument document) async {
+    final items = [
+      for (final layer in document.layers)
+        if (layer.visible) ...layer.strokes.whereType<RasterItem>(),
+    ];
+    await RasterImageCache.main.load(items);
+    if (items.any((i) => RasterImageCache.main.hasFailed(i.asset.hash))) {
+      throw ExportException('An image of this project is missing.');
+    }
   }
 
   static String safeFileName(String name) {

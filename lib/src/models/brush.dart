@@ -338,6 +338,48 @@ class ShapeSettings {
   }
 }
 
+/// Settings of the bucket fill tool.
+@immutable
+class FillSettings {
+  const FillSettings({
+    this.tolerance = 12,
+    this.gap = 0,
+    this.sampleAll = true,
+  });
+
+  static const int maxGap = 8;
+
+  /// Colour tolerance 0..100.
+  final double tolerance;
+
+  /// Gap closing radius in canvas pixels.
+  final int gap;
+
+  /// Take boundaries from all visible layers instead of the active one.
+  final bool sampleAll;
+
+  FillSettings copyWith({double? tolerance, int? gap, bool? sampleAll}) {
+    return FillSettings(
+      tolerance: (tolerance ?? this.tolerance).clamp(0.0, 100.0).toDouble(),
+      gap: (gap ?? this.gap).clamp(0, maxGap),
+      sampleAll: sampleAll ?? this.sampleAll,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {'tolerance': tolerance, 'gap': gap, 'sampleAll': sampleAll};
+  }
+
+  factory FillSettings.fromJson(Object? json) {
+    if (json is! Map) return const FillSettings();
+    return const FillSettings().copyWith(
+      tolerance: _double(json['tolerance'], 12),
+      gap: _double(json['gap'], 0).round(),
+      sampleAll: json['sampleAll'] != false,
+    );
+  }
+}
+
 /// Persisted brush configuration shared by all projects.
 @immutable
 class BrushState {
@@ -347,6 +389,7 @@ class BrushState {
     required this.recentBrushes,
     this.stabilization = 0,
     this.shapes = const ShapeSettings(),
+    this.fill = const FillSettings(),
   });
 
   static const int maxRecentColors = 20;
@@ -354,6 +397,7 @@ class BrushState {
   /// Input stabilization 0..100 for drawing brushes; 0 follows the pointer.
   final double stabilization;
   final ShapeSettings shapes;
+  final FillSettings fill;
 
   final Map<EditorTool, BrushSpec> specs;
   final List<Color> recentColors;
@@ -385,12 +429,14 @@ class BrushState {
     List<BrushSpec>? recentBrushes,
     double? stabilization,
     ShapeSettings? shapes,
+    FillSettings? fill,
   }) {
     return BrushState(
       stabilization: (stabilization ?? this.stabilization)
           .clamp(0.0, 100.0)
           .toDouble(),
       shapes: shapes ?? this.shapes,
+      fill: fill ?? this.fill,
       specs: specs ?? this.specs,
       recentColors: recentColors ?? this.recentColors,
       recentBrushes: recentBrushes ?? this.recentBrushes,
@@ -425,6 +471,7 @@ class BrushState {
       'version': 1,
       'stabilization': stabilization,
       'shapes': shapes.toJson(),
+      'fill': fill.toJson(),
       'specs': {
         for (final entry in specs.entries) entry.key.name: entry.value.toJson(),
       },
@@ -492,6 +539,7 @@ class BrushState {
         0,
       ).clamp(0.0, 100.0).toDouble(),
       shapes: ShapeSettings.fromJson(json['shapes']),
+      fill: FillSettings.fromJson(json['fill']),
     );
   }
 }

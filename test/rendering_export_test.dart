@@ -105,8 +105,8 @@ void main() {
     expect(jpg[1], 0xD8);
   });
 
-  test('project export is valid versioned JSON', () {
-    final bytes = DocumentExporter.encodeProject(_transparentDocument());
+  test('project export is valid versioned JSON', () async {
+    final bytes = await DocumentExporter.encodeProject(_transparentDocument());
     final text = String.fromCharCodes(bytes);
     expect(text, contains('"format": "sketch"'));
     expect(text, contains('"version": 3'));

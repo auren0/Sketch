@@ -1,5 +1,6 @@
 import '../sync/sync_models.dart';
 import '../sync/sync_service.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -15,6 +16,7 @@ import '../../fluent_icons.dart';
 import '../export/batch_exporter.dart';
 import '../export/document_exporter.dart';
 import '../models/document.dart';
+import '../rendering/raster_images.dart';
 import '../models/ids.dart';
 import '../rendering/document_renderer.dart';
 import '../settings.dart';
@@ -22,7 +24,11 @@ import '../storage/project_store.dart';
 import '../strings.dart';
 import 'drawing_page.dart';
 import 'new_project_sheet.dart';
+import 'rename_project_dialog.dart';
 import 'settings_page.dart';
+
+/// Self-contained projects with images can be large.
+const int _maxProjectFileBytes = 256 * 1024 * 1024;
 
 class BatchImportResult {
   const BatchImportResult({required this.imported, required this.failedCount});
@@ -42,14 +48,13 @@ Future<BatchImportResult> importProjectPayloads({
   required String fallbackName,
   required String defaultLayerName,
 }) async {
-  const maxFileBytes = 64 * 1024 * 1024;
   final imported = <SketchDocument>[];
   final usedIds = Set<String>.of(existingIds);
   var failedCount = 0;
 
   for (final bytes in payloads) {
     try {
-      if (bytes.length > maxFileBytes) {
+      if (bytes.length > _maxProjectFileBytes) {
         failedCount++;
         continue;
       }
@@ -268,6 +273,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
   }
 
   Future<void> openProject(SketchDocument project) async {
+    // Queued before any save of the editor session.
+    unawaited(store.collectGarbage(project));
     final updated = await Navigator.of(context).push<SketchDocument>(
       MaterialPageRoute<SketchDocument>(
         builder: (_) => DrawingPage(project: project, onChanged: store.save),
@@ -293,7 +300,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
       for (final file in files) {
         try {
           final length = await file.length();
-          if (length != null && length > 64 * 1024 * 1024) {
+          if (length != null && length > _maxProjectFileBytes) {
             readFailures++;
             continue;
           }
@@ -339,7 +346,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
   Future<void> exportProjectFile(SketchDocument project) async {
     final s = AppStrings(widget.settings.language);
     try {
-      final bytes = DocumentExporter.encodeProject(project);
+      final bytes = await DocumentExporter.encodeProject(project);
       final uri = await FilePicker.saveFile(
         dialogTitle: s.exportProject,
         fileName: '${DocumentExporter.safeFileName(project.name)}.sketch',
@@ -610,6 +617,27 @@ class _ProjectsPageState extends State<ProjectsPage> {
     _showMessage(s.batchDeleteSummary(deletedIds.length, failedCount));
   }
 
+  Future<void> renameProject(SketchDocument project) async {
+    final s = AppStrings(widget.settings.language);
+    final name = await showRenameProjectDialog(context, project.name);
+    if (!mounted || name == null) return;
+    // A sync download may have replaced the project while the dialog was open.
+    final current = _loadedProjects
+        ?.where((item) => item.id == project.id)
+        .firstOrNull;
+    if (current == null || name == current.name) return;
+    final renamed = current.copyWith(name: name, updatedAt: DateTime.now());
+    try {
+      await store.save(renamed);
+      if (mounted) _upsertLoadedProjects([renamed]);
+    } catch (error) {
+      debugPrint('Could not rename project: $error');
+      if (!mounted) return;
+      _showMessage(s.saveFailed);
+      reload();
+    }
+  }
+
   Future<void> deleteProject(SketchDocument project) async {
     final s = AppStrings(widget.settings.language);
     final approved = await showDialog<bool>(
@@ -854,6 +882,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                               onTap: () => _handleCardTap(index, items),
                               onLongPress: () =>
                                   _handleCardLongPress(index, items),
+                              onRename: () => renameProject(project),
                               onExport: () => exportProjectFile(project),
                               onDelete: () => deleteProject(project),
                             );
@@ -884,6 +913,7 @@ class _ProjectCard extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.onLongPress,
+    required this.onRename,
     required this.onExport,
     required this.onDelete,
   });
@@ -893,6 +923,7 @@ class _ProjectCard extends StatelessWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback onLongPress;
+  final VoidCallback onRename;
   final VoidCallback onExport;
   final VoidCallback onDelete;
 
@@ -985,6 +1016,19 @@ class _ProjectCard extends StatelessWidget {
                           ),
                           itemBuilder: (context) => [
                             PopupMenuItem(
+                              value: 'rename',
+                              child: Row(
+                                children: [
+                                  const Icon(
+                                    FluentIcons.edit_24_regular,
+                                    size: 18,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Text(s.rename),
+                                ],
+                              ),
+                            ),
+                            PopupMenuItem(
                               value: 'export',
                               child: Row(
                                 children: [
@@ -1012,6 +1056,7 @@ class _ProjectCard extends StatelessWidget {
                             ),
                           ],
                           onSelected: (value) {
+                            if (value == 'rename') onRename();
                             if (value == 'export') onExport();
                             if (value == 'delete') onDelete();
                           },
@@ -1068,7 +1113,8 @@ class _ProjectCard extends StatelessWidget {
 /// [ui.Image] textures; the cached image is scaled cleanly to the current card
 /// bounds via [Canvas.drawImageRect].
 class ProjectPreviewPainter extends CustomPainter {
-  const ProjectPreviewPainter({required this.document, required this.isDark});
+  ProjectPreviewPainter({required this.document, required this.isDark})
+    : super(repaint: RasterImageCache.thumbnails);
 
   final SketchDocument document;
   final bool isDark;
@@ -1122,6 +1168,7 @@ class ProjectPreviewPainter extends CustomPainter {
   static final Paint _checkerDarkA = Paint()..color = const Color(0xFF26262A);
   static final Paint _checkerDarkB = Paint()..color = const Color(0xFF1E1E22);
 
+  /// The image is owned by the cache only when it is in it.
   ui.Image _obtainThumbnail() {
     final key = '${document.id}_${document.updatedAt.millisecondsSinceEpoch}';
     final existing = _cache.remove(key);
@@ -1144,6 +1191,14 @@ class ProjectPreviewPainter extends CustomPainter {
     final targetWidth = math.max(1, (document.width * scale).round());
     final targetHeight = math.max(1, (document.height * scale).round());
 
+    // A preview with images still decoding is drawn once and not cached.
+    final pending = [
+      for (final item in document.rasterItems)
+        if (!RasterImageCache.thumbnails.isSettled(item.asset.hash)) item,
+    ];
+    final complete = pending.isEmpty;
+    if (!complete) unawaited(RasterImageCache.thumbnails.load(pending));
+
     final recorder = ui.PictureRecorder();
     final recordingCanvas = Canvas(recorder);
     // Previews are intentionally approximate and bounded: rasterized once to a
@@ -1153,12 +1208,15 @@ class ProjectPreviewPainter extends CustomPainter {
       document,
       Size(targetWidth.toDouble(), targetHeight.toDouble()),
       maxStrokes: 250,
+      images: RasterImageCache.thumbnails,
     );
 
     final picture = recorder.endRecording();
     final image = picture.toImageSync(targetWidth, targetHeight);
     picture.dispose();
     _debugGenerationCount++;
+
+    if (!complete) return image;
 
     while (_cache.length >= maxCacheSize) {
       final oldestKey = _cache.keys.first;
@@ -1211,6 +1269,7 @@ class ProjectPreviewPainter extends CustomPainter {
       dstRect,
       _imagePaint,
     );
+    if (!_cache.containsValue(image)) image.dispose();
   }
 
   @override
@@ -1252,7 +1311,6 @@ class _EmptyProjects extends StatelessWidget {
     );
   }
 }
-
 
 /// Tiny per-project sync indicator (synced / syncing / offline / error).
 class _SyncBadge extends StatelessWidget {

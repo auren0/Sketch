@@ -1,3 +1,5 @@
+import 'models/layer.dart';
+
 import 'package:flutter/material.dart';
 
 import 'models/brush.dart';
@@ -329,6 +331,110 @@ class AppStrings {
   String get smoothing => _t('Сглаживание', 'Smoothing', 'Glättung');
   String get stabilization =>
       _t('Стабилизация', 'Stabilization', 'Stabilisierung');
+  String get selectTool => _t('Выделение', 'Selection', 'Auswahl');
+  String get selectRect => _t('Прямоугольник', 'Rectangle', 'Rechteck');
+  String get selectLasso => _t('Лассо', 'Lasso', 'Lasso');
+  String get selectReplace =>
+      _t('Новое выделение', 'New selection', 'Neue Auswahl');
+  String get selectAdd =>
+      _t('Добавить к выделению', 'Add to selection', 'Zur Auswahl hinzufügen');
+  String get selectSubtract => _t(
+    'Вычесть из выделения',
+    'Subtract from selection',
+    'Von Auswahl abziehen',
+  );
+  String get selectAllLayers => _t('Все слои', 'All layers', 'Alle Ebenen');
+  String get invertSelection =>
+      _t('Инвертировать выделение', 'Invert selection', 'Auswahl umkehren');
+  String get deselect => _t('Снять выделение', 'Deselect', 'Auswahl aufheben');
+  String get applyTransform => _t('Применить', 'Apply', 'Anwenden');
+  String get cancelTransform =>
+      _t('Отменить изменение', 'Cancel transform', 'Änderung verwerfen');
+  String get flipHorizontal =>
+      _t('Отразить по горизонтали', 'Flip horizontally', 'Horizontal spiegeln');
+  String get flipVertical =>
+      _t('Отразить по вертикали', 'Flip vertically', 'Vertikal spiegeln');
+  String get keepProportions =>
+      _t('Сохранять пропорции', 'Keep proportions', 'Proportionen beibehalten');
+  String get copySelection => _t('Копировать', 'Copy', 'Kopieren');
+  String get cutSelection => _t('Вырезать', 'Cut', 'Ausschneiden');
+  String get pasteSelection => _t('Вставить', 'Paste', 'Einfügen');
+  String get duplicateSelection =>
+      _t('Дублировать', 'Duplicate', 'Duplizieren');
+  String get deleteSelection =>
+      _t('Удалить выделенное', 'Delete selection', 'Auswahl löschen');
+  String get selectionLayer => _t('Выделение', 'Selection', 'Auswahl');
+  String get selectionCopyFailed => _t(
+    'Не удалось скопировать: изображение недоступно',
+    'Could not copy: an image is unavailable',
+    'Kopieren fehlgeschlagen: ein Bild ist nicht verfügbar',
+  );
+  String get canvas => _t('Холст', 'Canvas', 'Leinwand');
+  String get cropCanvas =>
+      _t('Обрезать холст', 'Crop canvas', 'Leinwand zuschneiden');
+  String get scaleImage =>
+      _t('Масштабировать изображение', 'Scale image', 'Bild skalieren');
+  String get rotateRight => _t(
+    'Повернуть на 90° по часовой',
+    'Rotate 90° clockwise',
+    '90° im Uhrzeigersinn drehen',
+  );
+  String get rotateLeft => _t(
+    'Повернуть на 90° против часовой',
+    'Rotate 90° counter-clockwise',
+    '90° gegen den Uhrzeigersinn drehen',
+  );
+  String get rotateHalf =>
+      _t('Повернуть на 180°', 'Rotate 180°', 'Um 180° drehen');
+  String get anchor => _t('Привязка', 'Anchor', 'Ankerpunkt');
+  String get cropValues =>
+      _t('Задать числами', 'Enter values', 'Werte eingeben');
+  String canvasLimit(int min, int max) => _t(
+    'Сторона холста: от $min до $max px',
+    'Canvas sides must be $min to $max px',
+    'Leinwandseiten: $min bis $max px',
+  );
+  String get bucketFill => _t('Заливка области', 'Bucket fill', 'Fülleimer');
+  String get fillTolerance => _t('Допуск', 'Tolerance', 'Toleranz');
+  String get fillGapClosing =>
+      _t('Закрывать зазоры', 'Close gaps', 'Lücken schließen');
+  String get fillSampleAll => _t(
+    'Учитывать все слои',
+    'Sample all layers',
+    'Alle Ebenen berücksichtigen',
+  );
+  String get fillNothing =>
+      _t('Здесь нечего заливать', 'Nothing to fill here', 'Nichts zu füllen');
+  String get fillOutdated => _t(
+    'Рисунок изменился, заливка отменена',
+    'The drawing changed, fill cancelled',
+    'Zeichnung geändert, Füllen abgebrochen',
+  );
+  String get insertImage =>
+      _t('Вставить изображение', 'Insert image', 'Bild einfügen');
+  String get pasteImage =>
+      _t('Вставить из буфера', 'Paste image', 'Bild aus Zwischenablage');
+  String get imageLayer => _t('Изображение', 'Image', 'Bild');
+  String get imageDownscaled => _t(
+    'Изображение уменьшено, чтобы уложиться в лимит памяти',
+    'The image was downscaled to fit the memory limit',
+    'Das Bild wurde wegen des Speicherlimits verkleinert',
+  );
+  String get imageLimitReached => _t(
+    'Достигнут лимит изображений и заливок в проекте',
+    'The project reached its limit for images and fills',
+    'Das Projekt hat sein Limit für Bilder und Füllungen erreicht',
+  );
+  String get imageUnsupported => _t(
+    'Не удалось открыть изображение. Поддерживаются PNG, JPEG и WebP',
+    'Could not open the image. PNG, JPEG and WebP are supported',
+    'Bild konnte nicht geöffnet werden. PNG, JPEG und WebP werden unterstützt',
+  );
+  String get clipboardNoImage => _t(
+    'В буфере обмена нет изображения',
+    'There is no image on the clipboard',
+    'Kein Bild in der Zwischenablage',
+  );
   String get shapes => _t('Фигуры', 'Shapes', 'Formen');
   String get shapeLine => _t('Линия', 'Line', 'Linie');
   String get shapeRectangle => _t('Прямоугольник', 'Rectangle', 'Rechteck');
@@ -532,16 +638,72 @@ class AppStrings {
     'There is no layer below this one',
     'Unter dieser Ebene gibt es keine weitere Ebene',
   );
-  String get mergeRequiresOpaque => _t(
-    'Объединение доступно только для слоёв с непрозрачностью 100%',
-    'Merge is only available when both layers are 100% opaque',
-    'Zusammenführen ist nur bei 100 % deckenden Ebenen möglich',
+  String get mergeDownImageBody => _t(
+    'Слои будут объединены в изображение, чтобы вид не изменился: штрихи '
+        'перестанут редактироваться по отдельности. Действие можно отменить.',
+    'The layers will be merged into an image so that nothing changes visually: '
+        'their strokes can no longer be edited one by one. You can undo this.',
+    'Die Ebenen werden zu einem Bild zusammengeführt, damit das Aussehen '
+        'gleich bleibt: Einzelne Striche sind dann nicht mehr bearbeitbar. '
+        'Dies kann rückgängig gemacht werden.',
   );
-  String get mergeUpperContainsEraser => _t(
-    'Верхний слой содержит ластик; объединение изменило бы рисунок',
-    'The upper layer contains eraser strokes; merging would change the artwork',
-    'Die obere Ebene enthält Radierer-Striche; Zusammenführen würde das Bild verändern',
+  String get mergeVisible =>
+      _t('Объединить видимые', 'Merge visible', 'Sichtbare zusammenführen');
+  String get mergeVisibleCopy => _t(
+    'Объединить видимые в новый слой',
+    'Merge visible into a new layer',
+    'Sichtbare in neue Ebene zusammenführen',
   );
+  String get mergedLayer => _t('Объединённый', 'Merged', 'Zusammengeführt');
+  String get mergeNothing =>
+      _t('Нечего объединять', 'Nothing to merge', 'Nichts zusammenzuführen');
+  String get mergeBusy => _t(
+    'Дождитесь окончания предыдущей операции',
+    'Wait for the current operation to finish',
+    'Warten Sie, bis der laufende Vorgang beendet ist',
+  );
+  String get mergeOutdated => _t(
+    'Рисунок изменился, объединение отменено',
+    'The drawing changed, merge cancelled',
+    'Zeichnung geändert, Zusammenführen abgebrochen',
+  );
+  String get mergeTooLarge => _t(
+    'Холст слишком большой для объединения: уменьшите его до 4096 px',
+    'The canvas is too large to merge: reduce it to 4096 px',
+    'Leinwand zu groß zum Zusammenführen: auf 4096 px verkleinern',
+  );
+  String get alphaLock =>
+      _t('Блокировка прозрачности', 'Lock transparency', 'Transparenz sperren');
+  String blendModeName(LayerBlendMode mode) => switch (mode) {
+    LayerBlendMode.normal => _t('Обычный', 'Normal', 'Normal'),
+    LayerBlendMode.multiply => _t('Умножение', 'Multiply', 'Multiplizieren'),
+    LayerBlendMode.screen => _t('Экран', 'Screen', 'Negativ multiplizieren'),
+    LayerBlendMode.overlay => _t('Перекрытие', 'Overlay', 'Ineinanderkopieren'),
+    LayerBlendMode.darken => _t('Темнее', 'Darken', 'Abdunkeln'),
+    LayerBlendMode.lighten => _t('Светлее', 'Lighten', 'Aufhellen'),
+    LayerBlendMode.colorDodge => _t(
+      'Осветление основы',
+      'Color Dodge',
+      'Farbig abwedeln',
+    ),
+    LayerBlendMode.colorBurn => _t(
+      'Затемнение основы',
+      'Color Burn',
+      'Farbig nachbelichten',
+    ),
+    LayerBlendMode.softLight => _t(
+      'Мягкий свет',
+      'Soft Light',
+      'Weiches Licht',
+    ),
+    LayerBlendMode.hardLight => _t(
+      'Жёсткий свет',
+      'Hard Light',
+      'Hartes Licht',
+    ),
+    LayerBlendMode.difference => _t('Разница', 'Difference', 'Differenz'),
+    LayerBlendMode.exclusion => _t('Исключение', 'Exclusion', 'Ausschluss'),
+  };
   String get mergeHidden => _t(
     'Сначала сделайте оба слоя видимыми',
     'Make both layers visible first',

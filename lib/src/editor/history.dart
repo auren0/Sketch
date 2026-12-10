@@ -94,6 +94,18 @@ class HistoryManager<T> {
     return entry.state;
   }
 
+  /// Forgets everything older than the [count] most recent [label] entries.
+  /// For operations whose snapshots do not share data with their neighbours.
+  void keepRecent(String label, int count) {
+    var found = 0;
+    for (var i = _undo.length - 1; i >= 0; i--) {
+      if (_undo[i].label == label && ++found == count) {
+        _undo.removeRange(0, i);
+        return;
+      }
+    }
+  }
+
   void clear() {
     _undo.clear();
     _redo.clear();

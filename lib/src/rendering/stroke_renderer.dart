@@ -2,7 +2,9 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import '../models/brush.dart';
+import '../models/raster.dart';
 import '../models/stroke.dart';
+import 'raster_images.dart';
 
 /// Renders every brush engine from self-describing stroke data.
 ///
@@ -19,7 +21,23 @@ const double _kMinDiscSpacing = 0.3;
 const int _kMaxDiscsPerSegment = 64;
 
 abstract final class StrokeRenderer {
-  static void paint(Canvas canvas, Stroke stroke, {double? previewScale}) {
+  static void paint(
+    Canvas canvas,
+    Stroke stroke, {
+    double? previewScale,
+    RasterImageCache? images,
+  }) {
+    if (stroke is RasterItem) {
+      _paintRaster(canvas, stroke, images ?? RasterImageCache.main);
+      return;
+    }
+    if (stroke.atop) {
+      // The whole stroke is combined, so its own parts overlap as usual.
+      canvas.saveLayer(
+        stroke.bounds.inflate(stroke.size),
+        Paint()..blendMode = BlendMode.srcATop,
+      );
+    }
     _paint(
       canvas,
       tool: stroke.tool,
@@ -34,6 +52,43 @@ abstract final class StrokeRenderer {
       points: stroke.points,
       previewScale: previewScale,
     );
+    if (stroke.atop) canvas.restore();
+  }
+
+  static void _paintRaster(
+    Canvas canvas,
+    RasterItem item,
+    RasterImageCache images,
+  ) {
+    final image = images[item.asset.hash];
+    final paint = Paint()
+      ..filterQuality = FilterQuality.medium
+      ..blendMode = item.atop
+          ? BlendMode.srcATop
+          : item.behind
+          ? BlendMode.dstOver
+          : BlendMode.srcOver;
+    final target = Rect.fromCenter(
+      center: Offset.zero,
+      width: item.width.toDouble(),
+      height: item.height.toDouble(),
+    );
+    canvas.save();
+    canvas.translate(item.center.dx, item.center.dy);
+    canvas.rotate(item.rotation);
+    canvas.scale(item.scaleX, item.scaleY);
+    if (image != null) {
+      canvas.drawImageRect(
+        image,
+        Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
+        target,
+        paint,
+      );
+    } else if (images.hasFailed(item.asset.hash)) {
+      // Keep the missing image visible instead of silently dropping it.
+      canvas.drawRect(target, paint..color = const Color(0x66808080));
+    }
+    canvas.restore();
   }
 
   static void paintLive(

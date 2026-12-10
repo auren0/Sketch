@@ -45,6 +45,14 @@ abstract interface class DriveBackend {
   Future<String> startPageToken();
   Future<RemoteChanges> changes(String pageToken);
   Future<Uint8List> download(String fileId);
+
+  /// Image files of a project: hash to file id.
+  Future<Map<String, String>> listAssets(String projectId);
+  Future<void> uploadAsset(String projectId, String hash, Uint8List bytes);
+
+  /// Current metadata of a project file, or null when it is gone.
+  Future<RemoteFile?> stat(String fileId);
+  Future<void> deleteFile(String fileId);
   Future<RemoteFile> upload({
     String? fileId,
     required String projectId,
@@ -88,7 +96,11 @@ class ProjectLink {
     required this.fileId,
     required this.remoteUpdatedMs,
     required this.localUpdatedMs,
+    this.hasAssets = false,
   });
+
+  /// The cloud may hold image files for this project.
+  final bool hasAssets;
 
   /// Drive file id of the project's file.
   final String fileId;
@@ -103,12 +115,14 @@ class ProjectLink {
     'f': fileId,
     'r': remoteUpdatedMs,
     'l': localUpdatedMs,
+    if (hasAssets) 'a': true,
   };
 
   factory ProjectLink.fromJson(Map<String, dynamic> json) => ProjectLink(
     fileId: json['f'] as String,
     remoteUpdatedMs: (json['r'] as num).toInt(),
     localUpdatedMs: (json['l'] as num).toInt(),
+    hasAssets: json['a'] == true,
   );
 }
 

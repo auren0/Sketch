@@ -131,34 +131,36 @@ void main() {
       expect(controller.document.activeLayer!.opacity, closeTo(1, 0.001));
     });
 
-    test('merge down combines opaque stroke layers', () {
+    test('merge down combines opaque stroke layers', () async {
       _draw(controller, x: 10);
       controller.addLayer(name: 'Upper');
       _draw(controller, x: 40);
       final upperId = controller.activeLayer!.id;
 
       expect(controller.previewMergeDown(upperId), LayerMergeResult.success);
-      expect(controller.mergeDown(upperId), LayerMergeResult.success);
+      expect(await controller.mergeDown(upperId), LayerMergeResult.success);
       expect(controller.document.layers.length, 1);
       expect(controller.document.layers.single.strokes.length, 2);
     });
 
-    test('merge down refuses opacity and eraser ambiguities', () {
+    test('merge down makes an image where strokes cannot be joined', () {
       _draw(controller, x: 10);
       controller.addLayer(name: 'Upper');
+      _draw(controller, x: 40);
       final upperId = controller.activeLayer!.id;
-      controller.setLayerOpacity(upperId, 0.7);
-      expect(
-        controller.previewMergeDown(upperId),
-        LayerMergeResult.requiresOpaqueLayers,
-      );
+      expect(controller.mergeDownMakesImage(upperId), isFalse);
 
+      controller.setLayerOpacity(upperId, 0.7);
+      expect(controller.mergeDownMakesImage(upperId), isTrue);
       controller.setLayerOpacity(upperId, 1);
       controller.setTool(EditorTool.eraser);
       _draw(controller, x: 30);
+      expect(controller.mergeDownMakesImage(upperId), isTrue);
+
+      controller.toggleLayerLock(upperId);
       expect(
         controller.previewMergeDown(upperId),
-        LayerMergeResult.upperContainsEraser,
+        LayerMergeResult.layerLocked,
       );
     });
 

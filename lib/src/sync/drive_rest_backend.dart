@@ -34,6 +34,10 @@ class DriveRestBackend implements DriveBackend {
   static const _kDeleted = 'del';
   static const _kName = 'nm';
 
+  /// Image files carry no [_kProject], so older builds ignore them.
+  static const _kAssetOf = 'assetOf';
+  static const _kHash = 'hash';
+
   /// Sends one request with auth, error mapping and backoff on 403/429/5xx.
   Future<http.Response> _send(
     Future<http.Response> Function(Map<String, String> headers) build,
@@ -187,6 +191,71 @@ class DriveRestBackend implements DriveBackend {
   }
 
   @override
+  Future<Map<String, String>> listAssets(String projectId) async {
+    final result = <String, String>{};
+    final id = projectId.replaceAll(r'\', r'\\').replaceAll("'", r"\'");
+    String? pageToken;
+    do {
+      final uri = Uri.parse('$_api/files').replace(
+        queryParameters: {
+          'spaces': 'appDataFolder',
+          'pageSize': '1000',
+          'q':
+              "appProperties has { key='$_kAssetOf' and value='$id' } "
+              'and trashed=false',
+          'fields': 'nextPageToken,files($_fileFields)',
+          'pageToken': ?pageToken,
+        },
+      );
+      final r = await _send((h) => _client.get(uri, headers: h));
+      _ensureOk(r, 'List images');
+      final json = jsonDecode(r.body) as Map<String, dynamic>;
+      for (final f in (json['files'] as List? ?? const [])) {
+        final file = f as Map;
+        final hash = (file['appProperties'] as Map?)?[_kHash];
+        if (hash is String) result[hash] = file['id'] as String;
+      }
+      pageToken = json['nextPageToken'] as String?;
+    } while (pageToken != null);
+    return result;
+  }
+
+  @override
+  Future<void> uploadAsset(
+    String projectId,
+    String hash,
+    Uint8List bytes,
+  ) async {
+    final metadata = <String, dynamic>{
+      'name': '$projectId.$hash',
+      'appProperties': {_kAssetOf: projectId, _kHash: hash},
+      'parents': ['appDataFolder'],
+    };
+    const type = 'application/octet-stream';
+    final r = await (bytes.length >= _resumableThreshold
+        ? _resumableUpload(null, metadata, bytes, contentType: type)
+        : _multipartUpload(null, metadata, bytes, contentType: type));
+    _ensureOk(r, 'Upload image');
+  }
+
+  @override
+  Future<RemoteFile?> stat(String fileId) async {
+    final uri = Uri.parse('$_api/files/$fileId')
+        .replace(queryParameters: {'fields': _fileFields});
+    final r = await _send((h) => _client.get(uri, headers: h));
+    if (r.statusCode == 404) return null;
+    _ensureOk(r, 'File info');
+    return _parse(jsonDecode(r.body) as Map<String, dynamic>);
+  }
+
+  @override
+  Future<void> deleteFile(String fileId) async {
+    final uri = Uri.parse('$_api/files/$fileId');
+    final r = await _send((h) => _client.delete(uri, headers: h));
+    if (r.statusCode != 404) _ensureOk(r, 'Delete');
+  }
+
+  @override
   Future<RemoteFile> upload({
     String? fileId,
     required String projectId,
@@ -225,13 +294,14 @@ class DriveRestBackend implements DriveBackend {
   Future<http.Response> _multipartUpload(
     String? fileId,
     Map<String, dynamic> metadata,
-    Uint8List bytes,
-  ) {
+    Uint8List bytes, {
+    String contentType = 'application/gzip',
+  }) {
     const boundary = 'sketch_sync_boundary_7f3a';
     final head = utf8.encode(
       '--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n'
       '${jsonEncode(metadata)}\r\n'
-      '--$boundary\r\nContent-Type: application/gzip\r\n\r\n',
+      '--$boundary\r\nContent-Type: $contentType\r\n\r\n',
     );
     final tail = utf8.encode('\r\n--$boundary--');
     final body = Uint8List(head.length + bytes.length + tail.length)
@@ -270,8 +340,9 @@ class DriveRestBackend implements DriveBackend {
   Future<http.Response> _resumableUpload(
     String? fileId,
     Map<String, dynamic> metadata,
-    Uint8List bytes,
-  ) async {
+    Uint8List bytes, {
+    String contentType = 'application/gzip',
+  }) async {
     final init = Uri.parse(fileId == null ? _upload : '$_upload/$fileId')
         .replace(
           queryParameters: {'uploadType': 'resumable', 'fields': _fileFields},
@@ -280,7 +351,7 @@ class DriveRestBackend implements DriveBackend {
       final headers = {
         ...h,
         'Content-Type': 'application/json; charset=UTF-8',
-        'X-Upload-Content-Type': 'application/gzip',
+        'X-Upload-Content-Type': contentType,
         'X-Upload-Content-Length': '${bytes.length}',
       };
       final body = jsonEncode(metadata);
@@ -295,7 +366,7 @@ class DriveRestBackend implements DriveBackend {
     return _send(
       (h) => _client.put(
         Uri.parse(session),
-        headers: {...h, 'Content-Type': 'application/gzip'},
+        headers: {...h, 'Content-Type': contentType},
         body: bytes,
       ),
     );

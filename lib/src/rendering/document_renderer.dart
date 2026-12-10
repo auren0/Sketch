@@ -1,9 +1,10 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import '../models/brush.dart';
 import '../models/document.dart';
 import '../models/layer.dart';
+import '../models/raster.dart';
+import 'raster_images.dart';
 import 'stroke_renderer.dart';
 
 typedef LayerContentPainter = void Function(
@@ -32,6 +33,8 @@ abstract final class DocumentRenderer {
       }
     }
 
+    final group = isolatesLayers(document);
+    if (group) canvas.saveLayer(bounds, ui.Paint());
     for (final layer in document.layers) {
       if (!layer.visible && !paintHiddenLayers) continue;
       if (layer.opacity <= 0.001) continue;
@@ -43,7 +46,26 @@ abstract final class DocumentRenderer {
         applyOpacity: true,
       );
     }
+    if (group) canvas.restore();
   }
+
+  /// On a transparent canvas layers blend with each other only: what is drawn
+  /// behind them (the checkerboard, the white of a JPEG) takes no part.
+  static bool isolatesLayers(SketchDocument document) =>
+      document.background.transparent &&
+      document.layers.any(
+        (l) => l.visible && l.blendMode != LayerBlendMode.normal,
+      );
+
+  /// How a finished layer is put over what is below it.
+  static ui.Paint compositePaint(SketchLayer layer) => ui.Paint()
+    ..color = ui.Color.fromRGBO(
+      255,
+      255,
+      255,
+      layer.opacity.clamp(0.0, 1.0).toDouble(),
+    )
+    ..blendMode = layer.blendMode.mode;
 
   static void paintLayer(
     ui.Canvas canvas,
@@ -52,19 +74,16 @@ abstract final class DocumentRenderer {
     required LayerContentPainter paintContent,
     bool applyOpacity = true,
   }) {
-    final opacity = layer.opacity.clamp(0.0, 1.0).toDouble();
     final needsSaveLayer =
-        (applyOpacity && opacity < 0.999) ||
-        layer.strokes.any((s) => s.tool == EditorTool.eraser);
+        (applyOpacity &&
+            (layer.opacity < 0.999 ||
+                layer.blendMode != LayerBlendMode.normal)) ||
+        layer.needsIsolation;
     if (!needsSaveLayer) {
       paintContent(canvas, layer);
       return;
     }
-    canvas.saveLayer(
-      bounds,
-      ui.Paint()
-        ..color = ui.Color.fromRGBO(255, 255, 255, applyOpacity ? opacity : 1),
-    );
+    canvas.saveLayer(bounds, applyOpacity ? compositePaint(layer) : ui.Paint());
     paintContent(canvas, layer);
     canvas.restore();
   }
@@ -83,6 +102,7 @@ abstract final class DocumentRenderer {
     ui.Color? backgroundColor,
     double pixelRatio = 1,
   }) async {
+    await RasterImageCache.main.load(document.rasterItems);
     final width = math.max(1, (document.width * pixelRatio).round());
     final height = math.max(1, (document.height * pixelRatio).round());
     final recorder = ui.PictureRecorder();
@@ -115,6 +135,7 @@ abstract final class DocumentRenderer {
       return null;
     }
 
+    await RasterImageCache.main.load(document.rasterItems);
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     canvas.translate(-x.toDouble(), -y.toDouble());
@@ -150,6 +171,7 @@ abstract final class DocumentRenderer {
     SketchDocument document,
     ui.Size size, {
     int maxStrokes = 700,
+    RasterImageCache? images,
   }) {
     if (size.isEmpty) return;
     final scale = math.min(
@@ -171,9 +193,15 @@ abstract final class DocumentRenderer {
       );
     }
 
+    if (isolatesLayers(document)) {
+      canvas.saveLayer(document.bounds, ui.Paint());
+    } else {
+      canvas.save();
+    }
+
     var remaining = maxStrokes;
     for (final layer in document.layers) {
-      if (!layer.visible || remaining <= 0) continue;
+      if (!layer.visible) continue;
       DocumentRenderer.paintLayer(
         canvas,
         layer,
@@ -181,14 +209,20 @@ abstract final class DocumentRenderer {
         applyOpacity: true,
         paintContent: (contentCanvas, currentLayer) {
           for (final stroke in currentLayer.strokes) {
-            if (remaining <= 0) break;
-            StrokeRenderer.paint(contentCanvas, stroke, previewScale: scale);
-            remaining--;
+            // Images are cheap to draw and never dropped from previews.
+            if (stroke is! RasterItem && remaining-- <= 0) continue;
+            StrokeRenderer.paint(
+              contentCanvas,
+              stroke,
+              previewScale: scale,
+              images: images,
+            );
           }
         },
       );
     }
 
+    canvas.restore();
     canvas.restore();
   }
 }

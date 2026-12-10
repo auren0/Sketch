@@ -58,7 +58,7 @@ void main() {
       final original = _document();
       final json = original.toJson();
       expect(json['format'], 'sketch');
-      expect(json['version'], kProjectFormatVersion);
+      expect(json['version'], kVectorFormatVersion);
 
       final restored = SketchDocument.fromJson(
         jsonDecode(jsonEncode(json)) as Map<String, dynamic>,

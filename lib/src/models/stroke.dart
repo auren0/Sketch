@@ -74,6 +74,7 @@ class Stroke {
     required this.tiltEnabled,
     required this.seed,
     required this.points,
+    this.atop = false,
   });
 
   final String id;
@@ -90,6 +91,33 @@ class Stroke {
   final bool tiltEnabled;
   final int seed;
   final List<StrokePoint> points;
+
+  /// Painted only over what the layer already shows (drawn with alpha lock).
+  final bool atop;
+
+  /// A copy with the given changes; everything else, identity too, is kept.
+  Stroke copyWith({
+    String? id,
+    double? size,
+    List<StrokePoint>? points,
+    bool? atop,
+  }) {
+    return Stroke(
+      id: id ?? this.id,
+      tool: tool,
+      color: color,
+      size: size ?? this.size,
+      opacity: opacity,
+      hardness: hardness,
+      smoothing: smoothing,
+      spacing: spacing,
+      pressureEnabled: pressureEnabled,
+      tiltEnabled: tiltEnabled,
+      seed: seed,
+      points: points ?? this.points,
+      atop: atop ?? this.atop,
+    );
+  }
 
   bool get isEmpty => points.isEmpty;
 
@@ -136,6 +164,7 @@ class Stroke {
       'seed': seed,
       // v3: compact delta/varint encoding. Older files use a `points` list.
       'pq': PointCodec.encode(points),
+      if (atop) 'atop': true,
     };
   }
 
@@ -202,6 +231,7 @@ class Stroke {
       tiltEnabled: json['tilt'] as bool? ?? defaults.tiltEnabled,
       seed: (json['seed'] as num?)?.toInt() ?? _stableSeed(json),
       points: List<StrokePoint>.unmodifiable(points),
+      atop: json['atop'] == true,
     );
   }
 

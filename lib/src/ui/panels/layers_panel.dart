@@ -30,77 +30,132 @@ class LayersPanelBody extends StatelessWidget {
         final display = document.layers.reversed.toList(growable: false);
         final active = controller.activeLayer;
 
-        return Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 6, 8),
-              child: Row(
-                children: [
-                  const Icon(FluentIcons.layer_24_regular, size: 20),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(s.layers, style: theme.textTheme.titleMedium),
-                  ),
-                  IconButton(
-                    tooltip: s.addLayer,
-                    onPressed: () => controller.addLayer(
-                      name: s.layerNumber(document.layers.length + 1),
+        // A phone held sideways leaves little height: the layer list comes
+        // first, and the settings below it scroll.
+        return LayoutBuilder(
+          builder: (context, constraints) => Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 6, 8),
+                child: Row(
+                  children: [
+                    const Icon(FluentIcons.layer_24_regular, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(s.layers, style: theme.textTheme.titleMedium),
                     ),
-                    icon: const Icon(FluentIcons.add_24_regular),
-                  ),
-                  if (onClose != null)
+                    PopupMenuButton<bool>(
+                      tooltip: s.mergeVisible,
+                      icon: const Icon(FluentIcons.merge_24_regular),
+                      itemBuilder: (context) => [
+                        PopupMenuItem(
+                          value: false,
+                          child: Text(s.mergeVisible),
+                        ),
+                        PopupMenuItem(
+                          value: true,
+                          child: Text(s.mergeVisibleCopy),
+                        ),
+                      ],
+                      onSelected: (asCopy) => _mergeVisible(context, asCopy),
+                    ),
                     IconButton(
-                      tooltip: s.close,
-                      onPressed: onClose,
-                      icon: const Icon(
-                        FluentIcons.dismiss_24_regular,
-                        size: 18,
+                      tooltip: s.addLayer,
+                      onPressed: () => controller.addLayer(
+                        name: s.layerNumber(document.layers.length + 1),
                       ),
+                      icon: const Icon(FluentIcons.add_24_regular),
                     ),
-                ],
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  s.dragToReorder,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
+                    if (onClose != null)
+                      IconButton(
+                        tooltip: s.close,
+                        onPressed: onClose,
+                        icon: const Icon(
+                          FluentIcons.dismiss_24_regular,
+                          size: 18,
+                        ),
+                      ),
+                  ],
                 ),
               ),
-            ),
-            const SizedBox(height: 6),
-            Expanded(
-              child: ReorderableListView.builder(
-                buildDefaultDragHandles: false,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                itemCount: display.length,
-                onReorderItem: controller.reorderLayersFromDisplay,
-                itemBuilder: (context, index) {
-                  final layer = display[index];
-                  return _LayerRow(
-                    key: ValueKey(layer.id),
-                    controller: controller,
-                    layer: layer,
-                    index: index,
-                    active: layer.id == document.activeLayerId,
-                  );
-                },
+              if (constraints.maxHeight >= 420)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      s.dragToReorder,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              const SizedBox(height: 6),
+              Expanded(
+                child: ReorderableListView.builder(
+                  buildDefaultDragHandles: false,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  itemCount: display.length,
+                  onReorderItem: controller.reorderLayersFromDisplay,
+                  itemBuilder: (context, index) {
+                    final layer = display[index];
+                    return _LayerRow(
+                      key: ValueKey(layer.id),
+                      controller: controller,
+                      layer: layer,
+                      index: index,
+                      active: layer.id == document.activeLayerId,
+                    );
+                  },
+                ),
               ),
-            ),
-            if (active != null) ...[
-              const Divider(height: 1),
-              _OpacityControl(controller: controller, layer: active),
+              if (active != null) ...[
+                const Divider(height: 1),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: constraints.maxHeight * 0.45,
+                  ),
+                  child: SingleChildScrollView(
+                    child: Column(
+                      children: [
+                        _OpacityControl(controller: controller, layer: active),
+                        _BlendControls(controller: controller, layer: active),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+              SizedBox(height: bottomInset),
             ],
-            SizedBox(height: bottomInset),
-          ],
+          ),
         );
       },
     );
   }
+
+  Future<void> _mergeVisible(BuildContext context, bool asCopy) async {
+    final s = AppStrings.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await controller.mergeVisible(
+      copyName: asCopy ? s.mergedLayer : null,
+    );
+    messenger.showSnackBar(SnackBar(content: Text(_mergeMessage(result, s))));
+  }
+}
+
+String _mergeMessage(LayerMergeResult result, AppStrings s) {
+  return switch (result) {
+    LayerMergeResult.success => s.mergeSuccess,
+    LayerMergeResult.noLayerBelow => s.mergeNoLayerBelow,
+    LayerMergeResult.layerHidden => s.mergeHidden,
+    LayerMergeResult.layerLocked => s.mergeLocked,
+    LayerMergeResult.nothing => s.mergeNothing,
+    LayerMergeResult.busy => s.mergeBusy,
+    LayerMergeResult.outdated => s.mergeOutdated,
+    LayerMergeResult.overBudget => s.imageLimitReached,
+    LayerMergeResult.tooLarge => s.mergeTooLarge,
+  };
 }
 
 class _LayerRow extends StatelessWidget {
@@ -199,6 +254,10 @@ class _LayerRow extends StatelessWidget {
                               color: colors.onSurfaceVariant,
                             ),
                           ],
+                          if (layer.alphaLock) ...[
+                            const SizedBox(width: 4),
+                            const _AlphaLockBadge(),
+                          ],
                           if (!layer.visible) ...[
                             const SizedBox(width: 4),
                             Icon(
@@ -211,7 +270,14 @@ class _LayerRow extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '${layer.strokes.length} • ${(layer.opacity * 100).round()}%',
+                        [
+                          '${layer.strokes.length}',
+                          '${(layer.opacity * 100).round()}%',
+                          if (layer.blendMode != LayerBlendMode.normal)
+                            s.blendModeName(layer.blendMode),
+                        ].join(' • '),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: active
                               ? colors.onPrimaryContainer.withValues(alpha: 0.7)
@@ -382,6 +448,8 @@ class _LayerMenu extends StatelessWidget {
   }
 
   Future<void> _merge(BuildContext context, AppStrings s) async {
+    // The row is gone after the merge, so keep the messenger.
+    final messenger = ScaffoldMessenger.of(context);
     final preview = controller.previewMergeDown(layer.id);
     if (preview != LayerMergeResult.success) {
       _showMessage(context, _mergeMessage(preview, s));
@@ -390,14 +458,14 @@ class _LayerMenu extends StatelessWidget {
     final approved = await _confirm(
       context,
       title: s.mergeDownTitle,
-      body: s.mergeDownBody,
+      body: controller.mergeDownMakesImage(layer.id)
+          ? s.mergeDownImageBody
+          : s.mergeDownBody,
       confirm: s.mergeDown,
     );
     if (approved == true) {
-      final result = controller.mergeDown(layer.id);
-      if (context.mounted && result == LayerMergeResult.success) {
-        _showMessage(context, s.mergeSuccess);
-      }
+      final result = await controller.mergeDown(layer.id);
+      messenger.showSnackBar(SnackBar(content: Text(_mergeMessage(result, s))));
     }
   }
 
@@ -462,17 +530,6 @@ class _LayerMenu extends StatelessWidget {
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text(message)));
   }
-
-  String _mergeMessage(LayerMergeResult result, AppStrings s) {
-    return switch (result) {
-      LayerMergeResult.noLayerBelow => s.mergeNoLayerBelow,
-      LayerMergeResult.requiresOpaqueLayers => s.mergeRequiresOpaque,
-      LayerMergeResult.upperContainsEraser => s.mergeUpperContainsEraser,
-      LayerMergeResult.layerHidden => s.mergeHidden,
-      LayerMergeResult.layerLocked => s.mergeLocked,
-      LayerMergeResult.success => s.mergeSuccess,
-    };
-  }
 }
 
 class _OpacityControl extends StatelessWidget {
@@ -510,6 +567,93 @@ class _OpacityControl extends StatelessWidget {
             ),
             onChangeStart: (_) => controller.beginHistoryGroup('Layer opacity'),
             onChangeEnd: (_) => controller.endHistoryGroup(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Marks a layer whose transparency is locked, apart from the layer lock.
+class _AlphaLockBadge extends StatelessWidget {
+  const _AlphaLockBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Tooltip(
+      message: AppStrings.of(context).alphaLock,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 3),
+        decoration: BoxDecoration(
+          color: colors.tertiaryContainer,
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.lock_outline,
+              size: 11,
+              color: colors.onTertiaryContainer,
+            ),
+            Text(
+              'α',
+              style: TextStyle(
+                fontSize: 11,
+                height: 1.2,
+                color: colors.onTertiaryContainer,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Blend mode and alpha lock of the active layer.
+class _BlendControls extends StatelessWidget {
+  const _BlendControls({required this.controller, required this.layer});
+
+  final DrawingController controller;
+  final SketchLayer layer;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: DropdownButton<LayerBlendMode>(
+              isExpanded: true,
+              value: layer.blendMode,
+              items: [
+                for (final mode in LayerBlendMode.values)
+                  DropdownMenuItem(
+                    value: mode,
+                    child: Text(
+                      s.blendModeName(mode),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              onChanged: (mode) {
+                if (mode != null) controller.setLayerBlendMode(layer.id, mode);
+              },
+            ),
+          ),
+          const SizedBox(width: 10),
+          FilterChip(
+            tooltip: s.alphaLock,
+            avatar: const Icon(Icons.lock_outline, size: 16),
+            showCheckmark: false,
+            label: const Text('α'),
+            selected: layer.alphaLock,
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            onSelected: (_) => controller.toggleAlphaLock(layer.id),
           ),
         ],
       ),
@@ -562,8 +706,7 @@ class LayerThumbnailPainter extends CustomPainter {
     canvas.translate(dx, dy);
     canvas.scale(scale);
     canvas.clipRect(document.bounds);
-    final hasEraser = layer.strokes.any((s) => s.isEraser);
-    if (hasEraser) {
+    if (layer.needsIsolation) {
       canvas.saveLayer(document.bounds, Paint());
       controller.paintLayerContent(canvas, layer, preferRaster: true);
       canvas.restore();

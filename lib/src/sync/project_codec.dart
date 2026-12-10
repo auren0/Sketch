@@ -4,9 +4,11 @@ import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/document.dart';
+import '../models/raster.dart';
 
-/// Cloud file format: gzip(utf8(project JSON v3)). The JSON is the same compact
+/// Cloud file format: gzip(utf8(project JSON)). The JSON is the same compact
 /// document the local store writes, so old/new readers share one parser.
+/// Images are not inside: each is a separate cloud file named by its hash.
 abstract final class ProjectCodec {
   static Uint8List _encodeSync(Map<String, dynamic> json) {
     final bytes = utf8.encode(jsonEncode(json));
@@ -32,6 +34,7 @@ abstract final class ProjectCodec {
     Uint8List bytes, {
     String fallbackName = 'Imported project',
     String defaultLayerName = 'Layer 1',
+    RasterAsset Function(String hash)? resolveAsset,
   }) async {
     final json = bytes.length > 64 * 1024 && !kIsWeb
         ? await compute(_decodeSync, bytes)
@@ -40,6 +43,7 @@ abstract final class ProjectCodec {
       json,
       fallbackName: fallbackName,
       defaultLayerName: defaultLayerName,
+      resolveAsset: resolveAsset,
     );
   }
 

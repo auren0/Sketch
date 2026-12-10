@@ -16,6 +16,7 @@ class ToolRail extends StatelessWidget {
     required this.onBrushSettings,
     required this.onLayers,
     required this.onShapes,
+    required this.onFill,
     this.brushSettingsOpen = false,
     this.layersOpen = false,
   });
@@ -26,6 +27,7 @@ class ToolRail extends StatelessWidget {
   final VoidCallback onBrushSettings;
   final VoidCallback onLayers;
   final VoidCallback onShapes;
+  final VoidCallback onFill;
   final bool brushSettingsOpen;
   final bool layersOpen;
 
@@ -56,19 +58,30 @@ class ToolRail extends StatelessWidget {
         SketchIconButton(
           icon: iconForTool(tool),
           tooltip: '${s.toolLabel(tool)}  •  ${_shortcut(tool)}',
-          selected:
-              controller.shapeKind == null && controller.selectedTool == tool,
+          selected: _isSelected(tool),
           size: compact ? 42 : 46,
           onTap: () => controller.setTool(tool),
         ),
       SketchIconButton(
         icon: FluentIcons.eraser_24_regular,
         tooltip: '${s.toolLabel(EditorTool.eraser)}  •  E',
-        selected:
-            controller.shapeKind == null &&
-            controller.selectedTool == EditorTool.eraser,
+        selected: _isSelected(EditorTool.eraser),
         size: compact ? 42 : 46,
         onTap: () => controller.setTool(EditorTool.eraser),
+      ),
+      SketchIconButton(
+        icon: Icons.format_color_fill,
+        tooltip: '${s.bucketFill}  •  G',
+        selected: controller.fillActive,
+        size: compact ? 42 : 46,
+        onTap: onFill,
+      ),
+      SketchIconButton(
+        icon: Icons.highlight_alt,
+        tooltip: '${s.selectTool}  •  M',
+        selected: controller.selectActive,
+        size: compact ? 42 : 46,
+        onTap: controller.selectSelectionTool,
       ),
       SketchIconButton(
         icon: Icons.category_outlined,
@@ -138,6 +151,12 @@ class ToolRail extends StatelessWidget {
       ),
     );
   }
+
+  bool _isSelected(EditorTool tool) =>
+      controller.shapeKind == null &&
+      !controller.fillActive &&
+      !controller.selectActive &&
+      controller.selectedTool == tool;
 
   String _shortcut(EditorTool tool) {
     final index = tools.indexOf(tool);

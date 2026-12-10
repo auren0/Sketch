@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sketch/src/models/document.dart';
+import 'package:sketch/src/models/raster.dart';
 import 'package:sketch/src/sync/backoff.dart';
 import 'package:sketch/src/sync/project_codec.dart';
 import 'package:sketch/src/sync/sync_engine.dart';
@@ -54,7 +55,43 @@ class _FakeDrive implements DriveBackend {
   Future<Uint8List> download(String fileId) async {
     _check();
     downloads++;
-    return files[fileId]!.bytes;
+    return blobs[fileId] ?? files[fileId]!.bytes;
+  }
+
+  /// projectId -> hash -> file id, bytes in [blobs].
+  final Map<String, Map<String, String>> assets = {};
+  final Map<String, Uint8List> blobs = {};
+  int assetUploads = 0;
+
+  @override
+  Future<Map<String, String>> listAssets(String projectId) async {
+    _check();
+    return {...?assets[projectId]};
+  }
+
+  @override
+  Future<void> uploadAsset(
+    String projectId,
+    String hash,
+    Uint8List bytes,
+  ) async {
+    _check();
+    assetUploads++;
+    final id = 'asset${_nextId++}';
+    (assets[projectId] ??= {})[hash] = id;
+    blobs[id] = bytes;
+  }
+
+  @override
+  Future<RemoteFile?> stat(String fileId) async => files[fileId]?.meta;
+
+  @override
+  Future<void> deleteFile(String fileId) async {
+    _check();
+    blobs.remove(fileId);
+    for (final map in assets.values) {
+      map.removeWhere((_, id) => id == fileId);
+    }
   }
 
   @override
@@ -195,7 +232,7 @@ void main() {
 
   test('first login with diverged copies keeps the newer as main and saves a conflict copy', () async {
     local.docs['p'] = _doc('p', 'Mine', 30); // newer
-    await drive.push(_doc('p', 'Theirs', 10));
+    await drive.push(_doc('p', 'Theirs', 10).copyWith(width: 120));
 
     final report = await engine.syncAll();
 
@@ -211,6 +248,49 @@ void main() {
       remoteMain.meta.updatedAtMs,
       local.docs['p']!.updatedAt.millisecondsSinceEpoch,
     );
+  });
+
+  test('a rename reaches the other device without a conflict copy', () async {
+    local.docs['p'] = _doc('p', 'Old', 1);
+    await engine.syncAll();
+    final otherLocal = _FakeLocal();
+    final other = SyncEngine(
+      backend: drive,
+      local: otherLocal,
+      stateStore: _MemState(),
+      idGenerator: () => 'copy${++idCounter}',
+      clock: () => DateTime.utc(2026, 2, 1),
+    );
+    await other.syncAll();
+
+    local.docs['p'] = local.docs['p']!.copyWith(
+      name: 'New',
+      updatedAt: DateTime.utc(2026, 1, 1, 10, 5),
+    );
+    await engine.markDirty('p');
+    await engine.syncIncremental();
+    expect(drive.files.values.single.meta.name, 'New');
+
+    final report = await other.syncIncremental();
+    expect(report.conflicts, 0);
+    expect(otherLocal.docs.values.single.name, 'New');
+  });
+
+  test('copies that differ only by name make no conflict copy', () async {
+    final base = _doc('p', 'Mine', 30);
+    local.docs['p'] = base;
+    await drive.push(
+      base.copyWith(
+        name: 'Theirs',
+        updatedAt: DateTime.utc(2026, 1, 1, 10, 10),
+      ),
+    );
+
+    final report = await engine.syncAll();
+
+    expect(report.conflicts, 0);
+    expect(local.docs.values.single.name, 'Mine');
+    expect(drive.files.values.single.meta.name, 'Mine');
   });
 
   test(
@@ -413,4 +493,83 @@ void main() {
       },
     );
   });
+
+  SketchDocument withImage(SketchDocument doc, List<int> data) {
+    final asset = RasterAsset.fromBytes(Uint8List.fromList(data));
+    final item = RasterItem(
+      id: 'img-${asset.hash.substring(0, 8)}',
+      asset: asset,
+      width: 4,
+      height: 4,
+      position: Offset.zero,
+    );
+    return doc.withLayer(doc.layers.first.copyWith(strokes: [item]));
+  }
+
+  test(
+    'images are separate files, uploaded once and removed when unused',
+    () async {
+      final photo = List<int>.generate(200000, (i) => (i * 31) % 251);
+      local.docs['p'] = withImage(_doc('p', 'Photo', 1), photo);
+      await engine.syncAll();
+      expect(drive.assetUploads, 1);
+      final project = drive.files.values.single;
+      expect(project.bytes.length, lessThan(1024), reason: 'hashes only');
+
+      // A rename re-uploads the small project file, not the image.
+      local.docs['p'] = local.docs['p']!.copyWith(
+        name: 'Renamed',
+        updatedAt: DateTime.utc(2026, 1, 1, 10, 2),
+      );
+      await engine.markDirty('p');
+      await engine.syncIncremental();
+      expect(drive.assetUploads, 1);
+
+      // The image is gone from the project: gone from the cloud too.
+      local.docs['p'] = _doc('p', 'Renamed', 3);
+      await engine.markDirty('p');
+      await engine.syncIncremental();
+      expect(drive.assets['p'], isEmpty);
+      expect(drive.blobs, isEmpty);
+    },
+  );
+
+  test(
+    'a download brings the images and refuses incomplete projects',
+    () async {
+      final doc = withImage(_doc('r', 'Remote', 1), [1, 2, 3, 4]);
+      await drive.push(doc);
+      var report = await engine.syncAll();
+      expect(report.failed, 1);
+      expect(local.docs, isEmpty);
+
+      final hash = doc.rasterAssets.keys.single;
+      await drive.uploadAsset('r', hash, Uint8List.fromList([1, 2, 3, 4]));
+      report = await engine.syncAll();
+      expect(report.downloaded, 1);
+      expect(await local.docs['r']!.rasterAssets[hash]!.read(), [1, 2, 3, 4]);
+    },
+  );
+
+  test(
+    'a conflict copy keeps its own images and deletion removes them',
+    () async {
+      local.docs['p'] = withImage(_doc('p', 'Mine', 30), [1]);
+      await drive.push(withImage(_doc('p', 'Theirs', 10), [2]));
+      await drive.uploadAsset(
+        'p',
+        RasterAsset.hashOf(Uint8List.fromList([2])),
+        Uint8List.fromList([2]),
+      );
+      await engine.syncAll();
+      expect(drive.assets['copy1'], hasLength(1));
+      expect(drive.assets['p']!.keys, local.docs['p']!.rasterAssets.keys);
+
+      local.docs.remove('p');
+      await engine.markDeleted('p');
+      await engine.syncIncremental();
+      expect(drive.assets['p'], isEmpty);
+      expect(drive.assets['copy1'], hasLength(1));
+    },
+  );
 }

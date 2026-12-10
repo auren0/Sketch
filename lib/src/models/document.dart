@@ -5,14 +5,18 @@ import 'package:flutter/foundation.dart';
 
 import 'ids.dart';
 import 'layer.dart';
+import 'raster.dart';
 import 'stroke.dart';
 
 /// Current native project format version.
 ///
 /// v1 was the original flat `DrawingProject` JSON. v2 adds document settings
 /// and a layer stack. v3 stores stroke points in a compact packed form
-/// (`pq`). v1 and v2 files are read and migrated automatically on open.
-const int kProjectFormatVersion = 3;
+/// (`pq`). v4 adds images in layers and is written only when a document has
+/// them, so other projects stay readable by older builds. Older versions are
+/// read and migrated automatically on open.
+const int kProjectFormatVersion = 4;
+const int kVectorFormatVersion = 3;
 
 const String kProjectFormatName = 'sketch';
 
@@ -98,6 +102,32 @@ class SketchDocument {
       layers.fold(0, (sum, layer) => sum + layer.strokes.length);
 
   bool get isEmpty => layers.every((layer) => layer.strokes.isEmpty);
+
+  Iterable<RasterItem> get rasterItems =>
+      layers.expand((layer) => layer.strokes.whereType<RasterItem>());
+
+  bool get hasRaster => rasterItems.isNotEmpty;
+
+  /// Whether older builds would show this project wrongly or lose settings by
+  /// saving it, so it is written as [kProjectFormatVersion].
+  bool get needsProtectedFormat =>
+      hasRaster ||
+      layers.any(
+        (l) =>
+            l.blendMode != LayerBlendMode.normal ||
+            l.alphaLock ||
+            l.strokes.any((s) => s.atop),
+      );
+
+  /// Unique images by hash.
+  Map<String, RasterAsset> get rasterAssets => {
+    for (final item in rasterItems) item.asset.hash: item.asset,
+  };
+
+  /// Pixels counted against [rasterPixelBudget].
+  int get rasterPixels =>
+      {for (final item in rasterItems) item.asset.hash: item.pixelCount}.values
+          .fold(0, (sum, pixels) => sum + pixels);
 
   SketchLayer? get activeLayer {
     for (final layer in layers) {
@@ -188,7 +218,9 @@ class SketchDocument {
   Map<String, dynamic> toJson() {
     return {
       'format': kProjectFormatName,
-      'version': kProjectFormatVersion,
+      'version': needsProtectedFormat
+          ? kProjectFormatVersion
+          : kVectorFormatVersion,
       'document': {
         'id': id,
         'name': name,
@@ -201,6 +233,23 @@ class SketchDocument {
         'updatedAt': updatedAt.toIso8601String(),
       },
     };
+  }
+
+  /// [toJson] with the images embedded, for self-contained files. A missing
+  /// image throws when [requireAll] is set and is left out otherwise.
+  Future<Map<String, dynamic>> toPortableJson({bool requireAll = true}) async {
+    final json = toJson();
+    final assets = <String, String>{};
+    for (final asset in rasterAssets.values) {
+      final bytes = await asset.read();
+      if (bytes != null) {
+        assets[asset.hash] = base64Encode(bytes);
+      } else if (requireAll) {
+        throw StateError('Image ${asset.hash} is missing');
+      }
+    }
+    if (assets.isNotEmpty) json['assets'] = assets;
+    return json;
   }
 
   String toJsonString({bool pretty = false}) {
@@ -217,7 +266,12 @@ class SketchDocument {
     Map<String, dynamic> json, {
     String fallbackName = 'Imported project',
     String defaultLayerName = 'Layer 1',
+    RasterAsset Function(String hash)? resolveAsset,
   }) {
+    final assets = _embeddedAssets(json['assets']);
+    RasterAsset resolve(String hash) =>
+        assets[hash] ??= resolveAsset?.call(hash) ?? RasterAsset(hash);
+
     final version = (json['version'] as num?)?.toInt();
     if (version != null && version > kProjectFormatVersion) {
       throw FormatException(
@@ -244,6 +298,7 @@ class SketchDocument {
             SketchLayer.fromJson(
               Map<String, dynamic>.from(raw),
               fallbackName: '$defaultLayerName ${index + 1}',
+              resolveAsset: resolve,
             ),
           );
         } catch (error) {
@@ -309,6 +364,21 @@ class SketchDocument {
       updatedAt: updatedAt,
     );
   }
+}
+
+Map<String, RasterAsset> _embeddedAssets(Object? raw) {
+  final assets = <String, RasterAsset>{};
+  if (raw is! Map) return assets;
+  for (final entry in raw.entries) {
+    try {
+      final bytes = base64Decode(entry.value as String);
+      final asset = RasterAsset.fromBytes(bytes);
+      if (asset.hash == entry.key) assets[asset.hash] = asset;
+    } catch (error) {
+      debugPrint('Skipping corrupt embedded image: $error');
+    }
+  }
+  return assets;
 }
 
 int _int(Object? value, int fallback) {

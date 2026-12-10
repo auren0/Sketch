@@ -20,12 +20,29 @@ performance and memory investigation is documented in
   Drawing is accurate at every zoom level; touch navigation never leaves stray
   strokes.
 - **Layers:** create, rename, duplicate, reorder, show/hide, lock/unlock, delete,
-  clear, per-layer opacity, live thumbnails, conservative merge down and scoped
-  erasing. Layer operations are undoable.
+  clear, per-layer opacity, live thumbnails and scoped erasing. Layer operations
+  are undoable.
+- **Blend modes and alpha lock:** 12 blend modes per layer; "lock transparency"
+  restricts strokes and fills to painted pixels (the eraser works as usual).
+  A project using either is saved as v4, so v3-only builds refuse it. Builds
+  that read v4 but predate these features still ignore and drop them.
+- **Merge:** merge down and merge visible (in place or into a new layer) keep the
+  picture. Plain layers stay vector; otherwise (opacity, blend mode, eraser,
+  under-fill or locked strokes above) the result is an image, and anything
+  outside the canvas is discarded.
+- **Selection:** rectangle and lasso (add, subtract, invert, all layers),
+  move, rotate, scale and flip with a preview, then copy, cut, paste, duplicate
+  or delete. Whole strokes and images are selected, not parts of them.
+- **Canvas:** crop, resize with an anchor, scale the image, flip and rotate
+  by 90° or 180°; each is one undo step. Sides from 16 to 4096 px.
 - **Projects:** new-project sheet with size presets, custom dimensions,
   orientation and solid/transparent backgrounds; versioned `.sketch` format
-  (v2) with automatic v1 migration; autosave, dirty-state indicator, backup and
-  save-error handling; project import/export.
+  (v3; v4 when it holds images or fills) with automatic migration of older
+  versions; autosave, dirty-state indicator, backup and save-error handling;
+  project import/export.
+- **Raster:** bucket fill (tolerance, gap closing, all layers or active layer)
+  and PNG/JPEG/WebP import from a file or the clipboard. Limit: 24 MP of images
+  and fills per project on Android/iOS, 48 MP elsewhere.
 - **Export:** PNG with optional alpha and JPEG flattened onto a background.
 - **UI:** responsive editor chrome for desktop and phones, safe areas, keyboard
   shortcuts, tooltips, light/dark/OLED themes and a first-run gesture hint.
@@ -59,9 +76,9 @@ Key rules:
   that share unchanged stroke containers.
 - Each layer is composited safely, so an eraser (`dstOut`) only removes pixels
   from the active layer.
-- Static layers have a bounded raster snapshot for interactive drawing, with
-  vector-quality refresh after 350 ms idle when zoomed above 100%. Layers that are not cached fall back
-  to `ui.Picture` replay.
+- While the view is still, strokes are drawn over per-layer snapshots made in
+  physical screen pixels (bounded memory), so older lines stay sharp. During
+  pan/zoom/rotation document-resolution snapshots are used until 350 ms idle.
 - Pointer samples ping a repaint-only notifier and do not rebuild the widget
   tree. Autosave is deferred while a stroke is active and serializes only the
   changed project.
@@ -81,16 +98,14 @@ store persistence, PNG/JPEG export and responsive editor widget flows.
 
 ## Known limitations
 
-- Not implemented yet: raster image import, selection/lasso, shapes, bucket fill,
-  canvas resize/crop/rotate, reference images, symmetry, text and two-finger
-  rotation.
+- Not implemented yet: layer groups and masks, reference images, symmetry, text
+  and two-finger rotation.
 - Storage uses the legacy `SharedPreferences` project library plus a backup.
   Moving very large libraries to atomic per-project files is planned.
 - Airbrush long active strokes still cost more than pencil/ink; a 1000-stroke
   document measured ~18 ms average in the final window of a synthetic live
   stroke. Physical low-memory devices were not profiled.
-- Raster preview snapshots are document-resolution; committed content can look
-  softer while actively drawing at high zoom. A vector-quality refresh runs
-  after 350 ms idle when zoomed above 100%.
+- Content can look softer during pan/zoom/rotation. Layers with very heavy
+  airbrush content (8000+ points) keep only a document-resolution snapshot.
 - Watercolor is intentionally not advertised; the brush set favors predictable,
   performant engines.

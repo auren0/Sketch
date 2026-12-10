@@ -1,8 +1,10 @@
+import 'dart:convert';
 import 'dart:async';
 import 'dart:typed_data';
 
 import '../models/document.dart';
 import '../models/ids.dart';
+import '../models/raster.dart';
 import 'project_codec.dart';
 import 'sync_models.dart';
 
@@ -237,6 +239,10 @@ class SyncEngine {
           bytes: ProjectCodec.tombstoneBytes(),
         );
         _remote[id] = uploaded;
+        // A device that revives the project uploads its images again.
+        for (final fileId in (await backend.listAssets(id)).values) {
+          await backend.deleteFile(fileId);
+        }
         s.links[id] = ProjectLink(
           fileId: uploaded.fileId,
           remoteUpdatedMs: uploaded.updatedAtMs,
@@ -279,6 +285,7 @@ class SyncEngine {
           fileId: remote.fileId,
           remoteUpdatedMs: remote.updatedAtMs,
           localUpdatedMs: localMs,
+          hasAssets: doc.hasRaster,
         );
         return;
       }
@@ -292,7 +299,7 @@ class SyncEngine {
     if (localChanged && !remoteChanged) {
       await _upload(doc, remote.fileId, s, report);
     } else if (!localChanged && remoteChanged) {
-      await _download(id, remote, s, report);
+      await _download(id, remote, s, report, current: doc);
     } else {
       await _resolveConflict(doc, remote, s, report);
     }
@@ -302,8 +309,15 @@ class SyncEngine {
     SketchDocument doc,
     String? fileId,
     SyncState s,
-    SyncReport report,
-  ) async {
+    SyncReport report, {
+    bool replacesImages = false,
+  }) async {
+    final assets = doc.rasterAssets;
+    final hadAssets = replacesImages || (s.links[doc.id]?.hasAssets ?? false);
+    // Images go first, so the project never refers to files that are not there.
+    if (assets.isNotEmpty) {
+      await _uploadAssets(doc.id, assets, await backend.listAssets(doc.id));
+    }
     final bytes = await ProjectCodec.encode(doc);
     final uploaded = await backend.upload(
       fileId: fileId,
@@ -314,17 +328,90 @@ class SyncEngine {
       bytes: bytes,
     );
     _remote[doc.id] = uploaded;
-    s.links[doc.id] = ProjectLink(
+    ProjectLink link({required bool hasAssets}) => ProjectLink(
       fileId: uploaded.fileId,
       remoteUpdatedMs: uploaded.updatedAtMs,
       localUpdatedMs: doc.updatedAt.millisecondsSinceEpoch,
+      hasAssets: hasAssets,
     );
+    s.links[doc.id] = link(hasAssets: assets.isNotEmpty || hadAssets);
+    if (assets.isNotEmpty || hadAssets) {
+      await _tidyAssets(uploaded, assets);
+      s.links[doc.id] = link(hasAssets: assets.isNotEmpty);
+    }
     report.uploaded++;
   }
 
-  Future<SketchDocument> _fetch(RemoteFile remote) async {
+  Future<void> _uploadAssets(
+    String projectId,
+    Map<String, RasterAsset> assets,
+    Map<String, String> remote,
+  ) async {
+    for (final asset in assets.values) {
+      if (remote.containsKey(asset.hash)) continue;
+      final bytes = await asset.read();
+      if (bytes == null) {
+        throw StateError('Image ${asset.hash} of $projectId is missing');
+      }
+      await backend.uploadAsset(projectId, asset.hash, bytes);
+    }
+  }
+
+  /// After a project upload: restores images another device removed meanwhile
+  /// and deletes those this version no longer uses. Nothing is deleted if the
+  /// project changed again, since that version may need them.
+  Future<void> _tidyAssets(
+    RemoteFile uploaded,
+    Map<String, RasterAsset> used,
+  ) async {
+    final id = uploaded.projectId;
+    final remote = await backend.listAssets(id);
+    await _uploadAssets(id, used, remote);
+    final unused = [
+      for (final entry in remote.entries)
+        if (!used.containsKey(entry.key)) entry.value,
+    ];
+    if (unused.isEmpty) return;
+    final current = await backend.stat(uploaded.fileId);
+    if (current == null || current.updatedAtMs != uploaded.updatedAtMs) return;
+    for (final fileId in unused) {
+      await backend.deleteFile(fileId);
+    }
+  }
+
+  /// Downloads a project with every image it needs; throws if one is missing so
+  /// that an incomplete project is never saved. Images of [reuse] are not
+  /// downloaded again.
+  Future<SketchDocument> _fetch(
+    RemoteFile remote,
+    SketchDocument? reuse,
+  ) async {
     final Uint8List bytes = await backend.download(remote.fileId);
-    final doc = await ProjectCodec.decode(bytes);
+    final local = reuse?.rasterAssets ?? const <String, RasterAsset>{};
+    final fetched = <String, Uint8List>{};
+    final doc = await ProjectCodec.decode(
+      bytes,
+      resolveAsset: (hash) => RasterAsset(
+        hash,
+        loader: () async => fetched[hash] ?? await local[hash]?.read(),
+      ),
+    );
+
+    Map<String, String>? files;
+    for (final asset in doc.rasterAssets.values) {
+      if (await asset.read() != null) continue;
+      files ??= await backend.listAssets(remote.projectId);
+      final fileId = files[asset.hash];
+      if (fileId == null) {
+        throw StateError('Image ${asset.hash} is not in the cloud yet');
+      }
+      final data = await backend.download(fileId);
+      if (RasterAsset.hashOf(data) != asset.hash) {
+        throw const FormatException('Downloaded image is damaged');
+      }
+      fetched[asset.hash] = data;
+    }
+
     // The file name/id in appProperties is authoritative for identity.
     return doc.id == remote.projectId
         ? doc
@@ -335,16 +422,32 @@ class SyncEngine {
     String id,
     RemoteFile remote,
     SyncState s,
-    SyncReport report,
-  ) async {
-    final doc = await _fetch(remote);
+    SyncReport report, {
+    SketchDocument? current,
+  }) async {
+    final doc = await _fetch(remote, current);
     await local.save(doc);
     s.links[id] = ProjectLink(
       fileId: remote.fileId,
       remoteUpdatedMs: remote.updatedAtMs,
       localUpdatedMs: doc.updatedAt.millisecondsSinceEpoch,
+      hasAssets: doc.hasRaster,
     );
     report.downloaded++;
+  }
+
+  static bool _sameContent(SketchDocument a, SketchDocument b) {
+    String content(SketchDocument doc) {
+      final json = Map<String, dynamic>.of(
+        doc.toJson()['document'] as Map<String, dynamic>,
+      );
+      for (final key in const ['name', 'updatedAt', 'activeLayerId']) {
+        json.remove(key);
+      }
+      return jsonEncode(json);
+    }
+
+    return content(a) == content(b);
   }
 
   /// Both sides changed. The newer version stays under the original id; the
@@ -356,9 +459,25 @@ class SyncEngine {
     SyncState s,
     SyncReport report,
   ) async {
-    final remoteDoc = await _fetch(remote);
+    final remoteDoc = await _fetch(remote, doc);
     final localMs = doc.updatedAt.millisecondsSinceEpoch;
     final localNewer = localMs >= remote.updatedAtMs;
+    if (_sameContent(doc, remoteDoc)) {
+      // Only the name or timestamps differ: the newer wins, nothing to keep.
+      if (localNewer) {
+        await _upload(doc, remote.fileId, s, report);
+      } else {
+        await local.save(remoteDoc);
+        s.links[doc.id] = ProjectLink(
+          fileId: remote.fileId,
+          remoteUpdatedMs: remote.updatedAtMs,
+          localUpdatedMs: remoteDoc.updatedAt.millisecondsSinceEpoch,
+          hasAssets: remoteDoc.hasRaster,
+        );
+        report.downloaded++;
+      }
+      return;
+    }
     final older = localNewer ? remoteDoc : doc;
     final stamp = _clock()
         .toIso8601String()
@@ -373,13 +492,20 @@ class SyncEngine {
     await _upload(copy, null, s, report);
 
     if (localNewer) {
-      await _upload(doc, remote.fileId, s, report);
+      await _upload(
+        doc,
+        remote.fileId,
+        s,
+        report,
+        replacesImages: remoteDoc.hasRaster,
+      );
     } else {
       await local.save(remoteDoc);
       s.links[doc.id] = ProjectLink(
         fileId: remote.fileId,
         remoteUpdatedMs: remote.updatedAtMs,
         localUpdatedMs: remoteDoc.updatedAt.millisecondsSinceEpoch,
+        hasAssets: remoteDoc.hasRaster,
       );
     }
     report.conflicts++;

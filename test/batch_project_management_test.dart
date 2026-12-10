@@ -81,9 +81,9 @@ void main() {
 
         final result = await importProjectPayloads(
           payloads: [
-            DocumentExporter.encodeProject(validDup),
+            await DocumentExporter.encodeProject(validDup),
             Uint8List.fromList(utf8.encode('{broken json')),
-            DocumentExporter.encodeProject(validFresh),
+            await DocumentExporter.encodeProject(validFresh),
           ],
           store: store,
           existingIds: {'dup-id'},

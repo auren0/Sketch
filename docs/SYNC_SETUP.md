@@ -22,4 +22,6 @@ Without the file the app builds and works; the Sync section explains that sign-i
 
 ## Notes
 - Web: programmatic Google sign-in is not shipped (google_sign_in web needs a rendered button + separate scope step); the section says so.
-- Cloud file per project: `<projectId>.sketch.gz` (gzip of project JSON v3). Metadata (project id, revision, tombstone) is in the file's `appProperties`.
+- Cloud file per project: `<projectId>.sketch.gz` (gzip of project JSON: v3, or v4 when the project has images or fills). Metadata (project id, revision, tombstone) is in the file's `appProperties`.
+- Images and fills (v4) are separate files named `<projectId>.<sha256>`, marked with the `assetOf` and `hash` `appProperties`. Each is uploaded once, before the project file, and deleted during sync when the project no longer uses it.
+- Builds without v4 support cannot open such projects: they report a sync error and do not overwrite them.

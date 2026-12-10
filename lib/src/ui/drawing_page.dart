@@ -6,21 +6,31 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:pasteboard/pasteboard.dart';
 
+import '../editor/canvas_ops.dart';
 import '../editor/drawing_controller.dart';
+import '../editor/selection_controller.dart';
 import '../editor/shape_geometry.dart';
 import '../export/document_exporter.dart';
 import '../../fluent_icons.dart';
 import '../models/brush.dart';
 import '../models/document.dart';
+import '../rendering/document_renderer.dart';
 import '../settings.dart';
 import '../storage/project_store.dart';
 import '../strings.dart';
 import '../theme.dart';
 import 'color_picker_dialog.dart';
+import 'crop_overlay.dart';
 import 'panels/brush_panel.dart';
+import 'panels/canvas_panel.dart';
+import 'panels/fill_panel.dart';
+import 'panels/selection_bar.dart';
 import 'panels/layers_panel.dart';
 import 'panels/shape_panel.dart';
+import 'rename_project_dialog.dart';
+import 'selection_overlay.dart';
 import 'panels/tool_rail.dart';
 import 'panels/zoom_controls.dart';
 import 'settings_page.dart';
@@ -93,6 +103,10 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   static const int _maxSaveRetries = 3;
 
   late final DrawingController controller;
+  late final SelectionController selection;
+  late final SelectionGesture selectionGesture;
+  late final CropController crop;
+  Object? _cropState;
   late final ValueNotifier<_SaveState> _saveState;
   final BrushPreferences _brushPreferences = BrushPreferences();
   final PalettePreferences _palettePreferences = PalettePreferences();
@@ -124,6 +138,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     _lastSavedAt = widget.project.updatedAt;
     _saveState = ValueNotifier(_SaveState(lastSavedAt: _lastSavedAt));
     controller = DrawingController(document: widget.project);
+    selection = SelectionController(controller);
+    selectionGesture = SelectionGesture(selection);
+    crop = CropController(controller);
     _savedVersion = controller.documentVersion;
     _lastSavedBrushVersion = controller.brushVersion;
     controller.addListener(_onControllerChanged);
@@ -180,6 +197,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     _readyFallbackTimer?.cancel();
     _routeAnimation?.removeStatusListener(_onRouteAnimationStatus);
     controller.removeListener(_onControllerChanged);
+    crop.dispose();
+    selectionGesture.dispose();
+    selection.dispose();
     controller.dispose();
     _saveState.dispose();
     super.dispose();
@@ -208,7 +228,91 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     });
   }
 
+  /// What a crop in progress depends on.
+  Object get _cropDependencies => (
+    controller.documentVersion,
+    controller.selectedTool,
+    controller.shapeKind,
+    controller.fillActive,
+    controller.selectActive,
+  );
+
+  Future<void> _openCanvasMenu() async {
+    crop.stop();
+    final action = await showCanvasSheet(context);
+    if (!mounted || action == null) return;
+    // Applies a pending transform and clears the selection.
+    selection.deselect();
+    switch (action) {
+      case CanvasAction.crop:
+        if (_showHint) _dismissHint();
+        setState(() => _panel = null);
+        // The selection bar would share the crop bar's place.
+        if (controller.selectActive) {
+          controller.setTool(controller.selectedTool);
+        }
+        controller.fitToView();
+        _cropState = _cropDependencies;
+        crop.begin();
+      case CanvasAction.resize || CanvasAction.scale:
+        final scale = action == CanvasAction.scale;
+        final choice = await showDialog<CanvasSizeChoice>(
+          context: context,
+          builder: (context) =>
+              CanvasSizeDialog(document: controller.document, scale: scale),
+        );
+        if (!mounted || choice == null) return;
+        controller.applyCanvas(
+          scale
+              ? scaleImage(controller.document, choice.width, choice.height)
+              : resizeCanvas(
+                  controller.document,
+                  choice.width,
+                  choice.height,
+                  anchorX: choice.anchorX,
+                  anchorY: choice.anchorY,
+                ),
+        );
+      case CanvasAction.flipHorizontal || CanvasAction.flipVertical:
+        controller.applyCanvas(
+          flipCanvas(
+            controller.document,
+            horizontal: action == CanvasAction.flipHorizontal,
+          ),
+        );
+      case CanvasAction.rotateRight ||
+          CanvasAction.rotateLeft ||
+          CanvasAction.rotateHalf:
+        controller.applyCanvas(
+          rotateCanvas(controller.document, switch (action) {
+            CanvasAction.rotateRight => CanvasTurn.right,
+            CanvasAction.rotateLeft => CanvasTurn.left,
+            _ => CanvasTurn.half,
+          }),
+        );
+    }
+  }
+
+  void _applyCrop() {
+    if (!crop.active) return;
+    final rect = crop.rect;
+    crop.stop();
+    controller.applyCanvas(cropCanvas(controller.document, rect));
+  }
+
+  Future<void> _editCropValues() async {
+    final values = await showDialog<List<int>>(
+      context: context,
+      builder: (context) => CropValuesDialog(rect: crop.rect),
+    );
+    if (!mounted || values == null) return;
+    crop.setRect(values[0], values[1], values[2], values[3]);
+  }
+
   void _onControllerChanged() {
+    if (crop.active && _cropState != _cropDependencies) crop.stop();
+    // The first-run hint would cover the selection actions.
+    if (_showHint && controller.selectActive) _dismissHint();
     if (controller.documentVersion != _savedVersion) {
       _retryCount = 0;
       _retryTimer?.cancel();
@@ -360,6 +464,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     if (_exiting) return;
     _exiting = true;
     controller.cancelStroke();
+    selection.apply();
     _autosaveTimer?.cancel();
     _retryTimer?.cancel();
     unawaited(_persistBrushPreferences());
@@ -450,6 +555,84 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     if (color != null) controller.setColor(color);
   }
 
+  void _openFill() {
+    controller.selectFill();
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (context) => FillPanelBody(controller: controller),
+      ),
+    );
+  }
+
+  Future<void> _fillAt(Offset documentPoint) async {
+    _showRasterResult(await controller.bucketFill(documentPoint));
+  }
+
+  Future<void> _insertImage() async {
+    final s = AppStrings.of(context);
+    try {
+      final files = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['png', 'jpg', 'jpeg', 'webp'],
+      );
+      if (!mounted || files.isEmpty) return;
+      final length = await files.first.length();
+      if (length != null && length > 128 * 1024 * 1024) {
+        _showMessage(s.imageUnsupported);
+        return;
+      }
+      final bytes = await files.first.readAsBytes();
+      if (!mounted) return;
+      _showRasterResult(
+        await controller.insertImage(bytes, layerName: s.imageLayer),
+      );
+    } catch (error) {
+      debugPrint('Image import failed: $error');
+      if (mounted) _showMessage(s.imageUnsupported);
+    }
+  }
+
+  Future<void> _pasteImage() async {
+    final s = AppStrings.of(context);
+    try {
+      final bytes = await Pasteboard.image;
+      if (!mounted) return;
+      if (bytes == null || bytes.isEmpty) {
+        _showMessage(s.clipboardNoImage);
+        return;
+      }
+      _showRasterResult(
+        await controller.insertImage(
+          bytes,
+          fromClipboard: true,
+          layerName: s.imageLayer,
+        ),
+      );
+    } catch (error) {
+      debugPrint('Paste failed: $error');
+      if (mounted) _showMessage(s.clipboardNoImage);
+    }
+  }
+
+  void _showRasterResult(RasterResult result) {
+    if (!mounted) return;
+    final s = AppStrings.of(context);
+    final message = switch (result) {
+      RasterResult.success || RasterResult.busy => null,
+      RasterResult.blocked => null,
+      RasterResult.downscaled => s.imageDownscaled,
+      RasterResult.nothing => s.fillNothing,
+      RasterResult.outdated => s.fillOutdated,
+      RasterResult.overBudget => s.imageLimitReached,
+      RasterResult.unsupported => s.imageUnsupported,
+    };
+    if (result == RasterResult.blocked) _blocked();
+    if (message != null) _showMessage(message);
+  }
+
   void _openShapes() {
     if (controller.shapeKind == null) {
       controller.setShapeKind(ShapeKind.rectangle);
@@ -518,32 +701,10 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _renameProject() async {
-    final s = AppStrings.of(context);
-    final text = TextEditingController(text: controller.document.name);
-    final result = await showDialog<String>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(s.renameProject),
-        content: TextField(
-          controller: text,
-          autofocus: true,
-          maxLength: 60,
-          decoration: InputDecoration(labelText: s.projectName),
-          onSubmitted: (value) => Navigator.pop(context, value),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(s.cancel),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, text.text),
-            child: Text(s.apply),
-          ),
-        ],
-      ),
+    final result = await showRenameProjectDialog(
+      context,
+      controller.document.name,
     );
-    text.dispose();
     if (result != null) controller.renameDocument(result);
   }
 
@@ -630,6 +791,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     final includeBackground = await _askExportOptions(jpeg: jpeg);
     if (!mounted || includeBackground == null) return;
 
+    selection.apply();
     _saveState.value = _saveState.value.copyWith(exporting: true);
     try {
       final bytes = jpeg
@@ -661,8 +823,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
 
   Future<void> _exportProjectFile() async {
     final s = AppStrings.of(context);
+    selection.apply();
     try {
-      final bytes = DocumentExporter.encodeProject(
+      final bytes = await DocumentExporter.encodeProject(
         controller.document.copyWith(updatedAt: DateTime.now()),
       );
       final uri = await FilePicker.saveFile(
@@ -694,9 +857,85 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     _showMessage(AppStrings.of(context).transparentPixel);
   }
 
+  void _undo() {
+    // Undo first takes back a crop or transform that is only previewed.
+    if (crop.active) {
+      crop.stop();
+    } else if (selection.isPending) {
+      selection.cancel();
+    } else {
+      controller.undo();
+    }
+  }
+
+  void _redo() {
+    selection.cancel();
+    controller.redo();
+  }
+
+  void _selectShape(SelectionShape shape) {
+    controller.selectSelectionTool();
+    selection.setShape(shape);
+  }
+
+  void _selectAll() {
+    controller.selectSelectionTool();
+    selection.selectAll();
+  }
+
+  void _pasteSelection() {
+    final s = AppStrings.of(context);
+    controller.selectSelectionTool();
+    _showPasteResult(selection.paste(layerName: s.selectionLayer));
+  }
+
+  void _duplicateSelection() {
+    final s = AppStrings.of(context);
+    _showPasteResult(selection.duplicate(layerName: s.selectionLayer));
+  }
+
+  void _showPasteResult(PasteResult result) {
+    if (result == PasteResult.blocked) _blocked();
+    if (result == PasteResult.overBudget) {
+      _showMessage(AppStrings.of(context).imageLimitReached);
+    }
+  }
+
+  Future<void> _copySelection({bool cut = false}) async {
+    if (!selection.hasSelection) return;
+    final done = await (cut ? selection.cut() : selection.copy());
+    if (!done && mounted) {
+      _showMessage(AppStrings.of(context).selectionCopyFailed);
+    }
+  }
+
+  /// Ctrl+V: the copied selection while selecting, else a system image.
+  void _paste() {
+    if (controller.selectActive && selection.hasClipboard) {
+      _pasteSelection();
+    } else {
+      unawaited(_pasteImage());
+    }
+  }
+
+  void _handleEnter() {
+    if (crop.active) {
+      _applyCrop();
+    } else {
+      selection.apply();
+    }
+  }
+
   void _handleEscape() {
-    if (_panel != null) {
+    if (crop.active) {
+      crop.stop();
+    } else if (selection.isPending) {
+      selectionGesture.cancel();
+      selection.cancel();
+    } else if (_panel != null) {
       setState(() => _panel = null);
+    } else if (controller.selectActive && selection.hasSelection) {
+      selection.deselect();
     } else if (_showHint) {
       _dismissHint();
     }
@@ -707,19 +946,50 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
         () => controller.setTool(value);
     return {
       const SingleActivator(LogicalKeyboardKey.escape): _handleEscape,
-      const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
-          controller.undo,
-      const SingleActivator(LogicalKeyboardKey.keyZ, meta: true):
-          controller.undo,
+      for (final meta in const [false, true]) ...{
+        SingleActivator(LogicalKeyboardKey.keyA, control: !meta, meta: meta):
+            _selectAll,
+        SingleActivator(LogicalKeyboardKey.keyD, control: !meta, meta: meta):
+            selection.deselect,
+        SingleActivator(
+          LogicalKeyboardKey.keyI,
+          control: !meta,
+          meta: meta,
+          shift: true,
+        ): selection.invert,
+        SingleActivator(
+          LogicalKeyboardKey.keyC,
+          control: !meta,
+          meta: meta,
+        ): () =>
+            unawaited(_copySelection()),
+        SingleActivator(
+          LogicalKeyboardKey.keyX,
+          control: !meta,
+          meta: meta,
+        ): () =>
+            unawaited(_copySelection(cut: true)),
+        SingleActivator(LogicalKeyboardKey.keyJ, control: !meta, meta: meta):
+            _duplicateSelection,
+      },
+      const SingleActivator(LogicalKeyboardKey.delete): selection.delete,
+      const SingleActivator(LogicalKeyboardKey.backspace): selection.delete,
+      const SingleActivator(LogicalKeyboardKey.enter): _handleEnter,
+      const SingleActivator(LogicalKeyboardKey.numpadEnter): _handleEnter,
+      const SingleActivator(LogicalKeyboardKey.keyM): () =>
+          _selectShape(SelectionShape.rectangle),
+      const SingleActivator(LogicalKeyboardKey.keyL): () =>
+          _selectShape(SelectionShape.lasso),
+      const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+      const SingleActivator(LogicalKeyboardKey.keyZ, meta: true): _undo,
       const SingleActivator(
         LogicalKeyboardKey.keyZ,
         control: true,
         shift: true,
-      ): controller.redo,
+      ): _redo,
       const SingleActivator(LogicalKeyboardKey.keyZ, meta: true, shift: true):
-          controller.redo,
-      const SingleActivator(LogicalKeyboardKey.keyY, control: true):
-          controller.redo,
+          _redo,
+      const SingleActivator(LogicalKeyboardKey.keyY, control: true): _redo,
       const SingleActivator(LogicalKeyboardKey.digit1): tool(EditorTool.pencil),
       const SingleActivator(LogicalKeyboardKey.digit2): tool(EditorTool.ink),
       const SingleActivator(LogicalKeyboardKey.digit3): tool(EditorTool.marker),
@@ -731,6 +1001,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
       ),
       const SingleActivator(LogicalKeyboardKey.digit6): tool(EditorTool.pixel),
       const SingleActivator(LogicalKeyboardKey.keyE): tool(EditorTool.eraser),
+      const SingleActivator(LogicalKeyboardKey.keyG): controller.selectFill,
+      const SingleActivator(LogicalKeyboardKey.keyV, control: true): _paste,
+      const SingleActivator(LogicalKeyboardKey.keyV, meta: true): _paste,
       const SingleActivator(LogicalKeyboardKey.keyI): tool(
         EditorTool.eyedropper,
       ),
@@ -808,15 +1081,18 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                           saveError: saveState.saveError,
                           lastSavedAt: saveState.lastSavedAt,
                           onBack: _exit,
-                          onUndo: controller.undo,
-                          onRedo: controller.redo,
+                          onUndo: _undo,
+                          onRedo: _redo,
                           onExportPng: () => _exportImage(jpeg: false),
                           onExportJpeg: () => _exportImage(jpeg: true),
                           onExportProject: _exportProjectFile,
                           onToggleFinger: controller.toggleFingerDrawing,
                           onRename: _renameProject,
                           onBackground: _editBackground,
+                          onCanvas: _openCanvasMenu,
                           onClear: _clearCanvas,
+                          onInsertImage: _insertImage,
+                          onPasteImage: _pasteImage,
                           onGestures: _showGestures,
                           onSettings: _openSettings,
                         );
@@ -840,12 +1116,53 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                       Positioned.fill(
                         child: _CanvasSurface(
                           controller: controller,
+                          selection: selectionGesture,
+                          crop: crop,
                           isDark: theme.brightness == Brightness.dark,
                           onBlocked: _blocked,
+                          onFill: _fillAt,
                           onEyedropperEmpty: _eyedropperEmpty,
                         ),
                       ),
                     topControls,
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: controller.rasterBusy,
+                        builder: (context, busy, _) => busy
+                            ? const LinearProgressIndicator()
+                            : const SizedBox.shrink(),
+                      ),
+                    ),
+                    if (wide)
+                      Positioned(
+                        left: margin + 80,
+                        right: margin + 80,
+                        top: top + 64,
+                        child: Center(
+                          child: SelectionBar(
+                            selection: selection,
+                            onPaste: _pasteSelection,
+                            onDuplicate: _duplicateSelection,
+                            onCopy: () => unawaited(_copySelection()),
+                            onCut: () => unawaited(_copySelection(cut: true)),
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      left: margin,
+                      right: margin,
+                      top: top + 64,
+                      child: Center(
+                        child: CropBar(
+                          crop: crop,
+                          onValues: _editCropValues,
+                          onApply: _applyCrop,
+                        ),
+                      ),
+                    ),
                     if (wide)
                       Positioned(
                         left: margin,
@@ -861,6 +1178,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                               onBrushSettings: _toggleBrushPanel,
                               onLayers: _toggleLayersPanel,
                               onShapes: _openShapes,
+                              onFill: _openFill,
                               brushSettingsOpen: _panel == _EditorPanel.brush,
                               layersOpen: _panel == _EditorPanel.layers,
                             ),
@@ -878,6 +1196,17 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
+                              Center(
+                                child: SelectionBar(
+                                  selection: selection,
+                                  onPaste: _pasteSelection,
+                                  onDuplicate: _duplicateSelection,
+                                  onCopy: () => unawaited(_copySelection()),
+                                  onCut: () =>
+                                      unawaited(_copySelection(cut: true)),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
                               ZoomControls(
                                 controller: controller,
                                 compact: true,
@@ -890,6 +1219,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                                 onBrushSettings: _toggleBrushPanel,
                                 onLayers: _toggleLayersPanel,
                                 onShapes: _openShapes,
+                                onFill: _openFill,
                               ),
                             ],
                           ),
@@ -991,7 +1321,10 @@ class _TopControls extends StatelessWidget {
     required this.onToggleFinger,
     required this.onRename,
     required this.onBackground,
+    required this.onCanvas,
     required this.onClear,
+    required this.onInsertImage,
+    required this.onPasteImage,
     required this.onGestures,
     required this.onSettings,
   });
@@ -1014,7 +1347,10 @@ class _TopControls extends StatelessWidget {
   final VoidCallback onToggleFinger;
   final VoidCallback onRename;
   final VoidCallback onBackground;
+  final VoidCallback onCanvas;
   final VoidCallback onClear;
+  final VoidCallback onInsertImage;
+  final VoidCallback onPasteImage;
   final VoidCallback onGestures;
   final VoidCallback onSettings;
 
@@ -1189,10 +1525,31 @@ class _TopControls extends StatelessWidget {
                         ),
                       ),
                       PopupMenuItem(
+                        value: 'insertImage',
+                        child: _menuRow(
+                          FluentIcons.image_24_regular,
+                          s.insertImage,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'pasteImage',
+                        child: _menuRow(
+                          FluentIcons.document_24_regular,
+                          s.pasteImage,
+                        ),
+                      ),
+                      PopupMenuItem(
                         value: 'rename',
                         child: _menuRow(
                           FluentIcons.edit_24_regular,
                           s.renameProject,
+                        ),
+                      ),
+                      PopupMenuItem(
+                        value: 'canvas',
+                        child: _menuRow(
+                          FluentIcons.document_24_regular,
+                          s.canvas,
                         ),
                       ),
                       PopupMenuItem(
@@ -1238,8 +1595,17 @@ class _TopControls extends StatelessWidget {
                         case 'finger':
                           onToggleFinger();
                           break;
+                        case 'insertImage':
+                          onInsertImage();
+                          break;
+                        case 'pasteImage':
+                          onPasteImage();
+                          break;
                         case 'rename':
                           onRename();
+                          break;
+                        case 'canvas':
+                          onCanvas();
                           break;
                         case 'background':
                           onBackground();
@@ -1629,14 +1995,20 @@ class _ExportOptionsDialogState extends State<_ExportOptionsDialog> {
 class _CanvasSurface extends StatefulWidget {
   const _CanvasSurface({
     required this.controller,
+    required this.selection,
+    required this.crop,
     required this.isDark,
     required this.onBlocked,
+    required this.onFill,
     required this.onEyedropperEmpty,
   });
 
   final DrawingController controller;
+  final SelectionGesture selection;
+  final CropController crop;
   final bool isDark;
   final VoidCallback onBlocked;
+  final ValueChanged<Offset> onFill;
   final VoidCallback onEyedropperEmpty;
 
   @override
@@ -1650,6 +2022,20 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
 
   int? _drawPointer;
   int? _eyedropperPointer;
+  int? _fillPointer;
+
+  /// The pointer dragging the selection or crop overlay.
+  int? _selectPointer;
+  bool _selectIsTouch = false;
+  CanvasDrag? _drag;
+
+  /// The overlay that takes drags instead of the brush, if any.
+  CanvasDrag? get _overlay => widget.crop.active
+      ? widget.crop
+      : controller.selectActive
+      ? widget.selection
+      : null;
+  Offset _fillStart = Offset.zero;
   PointerDeviceKind? _drawKind;
   bool _drawIsTouch = false;
   bool _navigation = false;
@@ -1731,14 +2117,21 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
     if (kind == PointerDeviceKind.touch) {
       // Palm rejection: while a stylus (or mouse) is drawing, touch input is
       // ignored so a resting hand cannot move the viewport under the pen.
-      if (_drawPointer != null && !_drawIsTouch) return;
+      if ((_drawPointer != null && !_drawIsTouch) ||
+          (_selectPointer != null && !_selectIsTouch)) {
+        return;
+      }
       _touchPositions[event.pointer] = event.localPosition;
       _touchIds.add(event.pointer);
       if (_touchIds.length >= 2) {
         _startNavigation();
         return;
       }
-      if (_suppressTouchDraw || !controller.fingerDrawing) return;
+      // Selecting does not depend on finger drawing being on.
+      if (_suppressTouchDraw ||
+          (!controller.fingerDrawing && _overlay == null)) {
+        return;
+      }
     }
 
     if (kind == PointerDeviceKind.mouse) {
@@ -1756,6 +2149,19 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       }
     }
 
+    final overlay = _overlay;
+    if (overlay != null) {
+      final takesOver =
+          _selectPointer != null && _selectIsTouch && _isStylus(kind);
+      if (_selectPointer == null || takesOver) {
+        if (takesOver) _drag?.cancel();
+        _selectPointer = event.pointer;
+        _selectIsTouch = kind == PointerDeviceKind.touch;
+        _drag = overlay..start(event.localPosition);
+      }
+      return;
+    }
+
     if (controller.selectedTool == EditorTool.eyedropper) {
       _eyedropperPointer = event.pointer;
       return;
@@ -1763,6 +2169,15 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
 
     if (!controller.canDrawOnActiveLayer) {
       widget.onBlocked();
+      return;
+    }
+
+    // A fill happens on release, so a pinch can still take over the touch.
+    if (controller.fillActive && kind != PointerDeviceKind.invertedStylus) {
+      if (_drawPointer == null) {
+        _fillPointer = event.pointer;
+        _fillStart = event.localPosition;
+      }
       return;
     }
 
@@ -1834,6 +2249,11 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       return;
     }
 
+    if (event.pointer == _selectPointer) {
+      _drag?.update(event.localPosition);
+      return;
+    }
+
     if (event.pointer == _drawPointer) {
       final docPoint = controller.viewport.toDocument(event.localPosition);
       _lastDrawDocPoint = docPoint;
@@ -1873,6 +2293,20 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
     if (event.pointer == _eyedropperPointer) {
       _eyedropperPointer = null;
       unawaited(_pickColor(event.localPosition));
+      return;
+    }
+
+    if (event.pointer == _selectPointer) {
+      _selectPointer = null;
+      _drag?.end(event.localPosition);
+      return;
+    }
+
+    if (event.pointer == _fillPointer) {
+      _fillPointer = null;
+      if ((event.localPosition - _fillStart).distance <= kTouchSlop) {
+        widget.onFill(controller.viewport.toDocument(event.localPosition));
+      }
       return;
     }
 
@@ -1922,12 +2356,23 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       _drawKind = null;
     }
     if (event.pointer == _eyedropperPointer) _eyedropperPointer = null;
+    if (event.pointer == _fillPointer) _fillPointer = null;
+    if (event.pointer == _selectPointer) {
+      _drag?.cancel();
+      _selectPointer = null;
+    }
     if (event.pointer == _panPointer) _panPointer = null;
     if (event.pointer == _rotatePointer) _rotatePointer = null;
   }
 
   void _startNavigation() {
     _eyedropperPointer = null;
+    _fillPointer = null;
+    // Two fingers move the view; they never change the selection.
+    if (_selectPointer != null && _selectIsTouch) {
+      _drag?.cancel();
+      _selectPointer = null;
+    }
     if (_drawPointer != null && _drawIsTouch) {
       _drawPointer = null;
       _drawKind = null;
@@ -2054,11 +2499,34 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
               child: CustomPaint(
                 painter: _DocumentPainter(
                   controller: controller,
+                  selection: widget.selection.selection,
                   isDark: widget.isDark,
                 ),
                 isComplex: true,
                 willChange: true,
                 child: const SizedBox.expand(),
+              ),
+            ),
+            IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: SelectionPainter(
+                    gesture: widget.selection,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: CropPainter(
+                    crop: widget.crop,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
               ),
             ),
             IgnorePointer(
@@ -2081,10 +2549,14 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
 }
 
 class _DocumentPainter extends CustomPainter {
-  _DocumentPainter({required this.controller, required this.isDark})
-    : super(repaint: controller.canvasTick);
+  _DocumentPainter({
+    required this.controller,
+    required this.selection,
+    required this.isDark,
+  }) : super(repaint: Listenable.merge([controller.canvasTick, selection]));
 
   final DrawingController controller;
+  final SelectionController selection;
   final bool isDark;
 
   @override
@@ -2132,9 +2604,14 @@ class _DocumentPainter extends CustomPainter {
       canvas.drawRect(docRect, Paint()..color = document.background.color);
     }
 
+    final group = DocumentRenderer.isolatesLayers(document);
+    if (group) canvas.saveLayer(docRect, Paint());
     for (final layer in document.layers) {
-      controller.paintLayer(canvas, layer);
+      if (!selection.paintLayer(canvas, layer)) {
+        controller.paintLayer(canvas, layer, viewSpace: true);
+      }
     }
+    if (group) canvas.restore();
 
     canvas.restore();
 
@@ -2203,7 +2680,9 @@ class _CursorPainter extends CustomPainter {
       _paintEyedropper(canvas, position);
       return;
     }
-    if (controller.shapeKind != null) {
+    if (controller.shapeKind != null ||
+        controller.fillActive ||
+        controller.selectActive) {
       _paintEyedropper(canvas, position); // Plain crosshair.
       return;
     }
