@@ -163,6 +163,11 @@ class _LayerCache {
   List<Stroke> strokesRef;
   ui.Picture? base;
 
+  /// Cached counts for O(1) heuristic checks.
+  int strokeCount = 0;
+  int pointCount = 0;
+  int bakedStrokeCount = 0;
+
   /// Too large to keep vectors besides its raster; rebuilt, never baked into.
   bool heavy = false;
 
@@ -172,21 +177,28 @@ class _LayerCache {
   /// Raster snapshot of [base] for fast repeated compositing. At most a bounded
   /// number of layers keep one; picture fallback preserves correctness.
   ui.Image? image;
+  bool imageStale = false;
 
   /// True when [image] was made only to keep a gesture smooth (the layer is
   /// below the normal raster-cache thresholds). Released after the gesture.
   bool previewOnly = false;
   final List<Stroke> pending = [];
 
-  /// Snapshot of [base] in the physical pixels of the view [screenView], drawn
-  /// 1:1 so that it is as sharp as the vectors.
+  /// Snapshot of baked strokes in physical pixels of [screenView], drawn 1:1
+  /// when settled and reused as a proxy during zoom/pan gestures.
   ui.Image? screen;
   Object? screenView;
+  ui.Offset screenOrigin = ui.Offset.zero;
+  double screenScale = 1;
+  double screenRotation = 0;
+  double screenDpr = 1;
+  ui.Rect screenVisibleDocRect = ui.Rect.zero;
 
   void releaseScreen() {
     screen?.dispose();
     screen = null;
     screenView = null;
+    screenVisibleDocRect = ui.Rect.zero;
   }
 
   /// Records nothing for [pending]; draws what [base] and [extras] hold.
@@ -203,6 +215,8 @@ class _LayerCache {
     }
     extras.clear();
     image?.dispose();
+    image = null;
+    imageStale = false;
     releaseScreen();
   }
 }
@@ -592,9 +606,8 @@ class DrawingController extends ChangeNotifier {
 
   void _onViewMoved() {
     _viewMoving = true;
-    for (final cache in _caches.values) {
-      cache.releaseScreen();
-    }
+    // Keep existing screen snapshots intact during the gesture so they act
+    // as zero-allocation view proxies instead of dropping back to full vector replay.
   }
 
   void _afterViewportChange({bool forceNotify = false}) {
@@ -627,7 +640,13 @@ class DrawingController extends ChangeNotifier {
     _qualityRefreshTimer?.cancel();
     _qualityRefreshTimer = Timer(const Duration(milliseconds: 350), () {
       _viewMoving = false;
-      if (_budget.cachedCompositing && !isDrawing) {
+      final settledView = _currentScreenViewKey();
+      for (final cache in _caches.values) {
+        if (cache.screen != null && cache.screenView != settledView) {
+          cache.releaseScreen();
+        }
+      }
+      if (!isDrawing) {
         _caches.values.forEach(_bake);
       }
       if (!_rasterPreview) return;
@@ -1215,16 +1234,17 @@ class DrawingController extends ChangeNotifier {
     final cache = _caches[layer.id];
     if (cache != null && identical(cache.strokesRef, layer.strokes)) {
       cache.strokesRef = newStrokes;
+      cache.strokeCount = newStrokes.length;
+      for (final s in strokes) {
+        cache.pointCount += s.points.length;
+      }
       cache.pending.addAll(strokes);
       cache.heavy = _isHeavy(newLayer);
-      final bakes = _budget.cachedCompositing && !cache.heavy;
-      if (cache.pending.length >=
-          (bakes ? _budget.maxPendingStrokes : _rebuildAfter)) {
-        if (bakes) {
-          _bake(cache);
-        } else {
-          _rebuildCache(newLayer, cache);
-        }
+      final bakeLimit = _budget.cachedCompositing ? _budget.maxPendingStrokes : 6;
+      if (!cache.heavy && cache.pending.length >= bakeLimit) {
+        _bake(cache);
+      } else if (cache.heavy && cache.pending.length >= _rebuildAfter) {
+        _rebuildCache(newLayer, cache);
       }
     } else {
       _syncCaches();
@@ -1562,6 +1582,43 @@ class DrawingController extends ChangeNotifier {
     _paintLayerContent(canvas, cache, preferRaster ?? _rasterPreview);
   }
 
+  static const int _kGestureProxyMinStrokes = 64;
+  static const int _kGestureProxyMinPoints = 6000;
+
+  bool _isGestureProxyLayer(_LayerCache cache) =>
+      cache.strokeCount >= _kGestureProxyMinStrokes ||
+      cache.pointCount >= _kGestureProxyMinPoints;
+
+  Object _currentScreenViewKey() => (
+    _viewport.origin,
+    _viewport.rotation,
+    _viewport.scale,
+    _viewport.viewSize,
+    devicePixelRatio,
+  );
+
+  bool _screenCoversVisibleDoc(_LayerCache cache, ui.Rect visibleDoc) {
+    if (cache.screen == null || visibleDoc.isEmpty) return false;
+    final covered = cache.screenVisibleDocRect;
+    const tol = 2.0;
+    return covered.left <= visibleDoc.left + tol &&
+        covered.top <= visibleDoc.top + tol &&
+        covered.right >= visibleDoc.right - tol &&
+        covered.bottom >= visibleDoc.bottom - tol;
+  }
+
+  void _paintStrokesCulled(
+    ui.Canvas canvas,
+    Iterable<Stroke> strokes,
+    ui.Rect? visibleRect,
+  ) {
+    final cull = visibleRect != null && !visibleRect.isEmpty;
+    for (final stroke in strokes) {
+      if (cull && !stroke.bounds.overlaps(visibleRect)) continue;
+      StrokeRenderer.paint(canvas, stroke);
+    }
+  }
+
   /// Composites one layer for the editor.
   ///
   /// A flattened image with no pending vector strokes is already eraser-safe:
@@ -1580,11 +1637,61 @@ class DrawingController extends ChangeNotifier {
     final cache = _ensureCache(layer);
     final isActive = layer.id == _document.activeLayerId;
     final hasActiveStroke = isActive && isDrawing;
+    final visibleDoc = viewSpace
+        ? _document.bounds.intersect(_viewport.visibleDocumentRect)
+        : ui.Rect.zero;
+
+    // During pan/zoom/rotate, reuse the cached screen snapshot as a proxy when
+    // it still covers the visible document (or for heavy layers on desktop),
+    // avoiding expensive vector replays during interactive gestures.
+    if (viewSpace &&
+        _viewMoving &&
+        (_budget.cachedCompositing || _isGestureProxyLayer(cache)) &&
+        cache.screen != null &&
+        _screenCoversVisibleDoc(cache, visibleDoc)) {
+      if (cache.pending.isEmpty && !hasActiveStroke) {
+        if (kDebugMode) {
+          _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
+        }
+        _drawScreenProxy(
+          canvas,
+          cache,
+          DocumentRenderer.compositePaint(layer),
+        );
+        return;
+      }
+      final isolatesStroke =
+          hasActiveStroke &&
+          (!_budget.cachedCompositing ||
+              layer.alphaLock ||
+              _active?.brush.tool == EditorTool.eraser);
+      final needsSaveLayer =
+          isolatesStroke ||
+          layer.opacity < 0.999 ||
+          layer.blendMode != LayerBlendMode.normal ||
+          layer.needsIsolation;
+      if (needsSaveLayer) {
+        canvas.saveLayer(
+          _document.bounds,
+          DocumentRenderer.compositePaint(layer),
+        );
+      }
+      if (kDebugMode) {
+        _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
+      }
+      _drawScreenProxy(canvas, cache, ui.Paint());
+      _paintStrokesCulled(canvas, cache.pending, visibleDoc);
+      if (hasActiveStroke) paintActiveStroke(canvas);
+      if (needsSaveLayer) canvas.restore();
+      return;
+    }
+
     // Cached compositing: a document raster is as sharp as the screen needs
     // until it is magnified, and stands in for the vectors while the view moves.
     var compose =
         viewSpace &&
-        _budget.cachedCompositing &&
+        (_budget.cachedCompositing ||
+            (_viewMoving && _isGestureProxyLayer(cache))) &&
         (_viewMoving || _documentRasterIsSharp);
     // Layers the raster budget leaves out keep using screen snapshots.
     if (compose &&
@@ -1593,8 +1700,10 @@ class DrawingController extends ChangeNotifier {
         !_shouldRasterize(layer, cache, force: true)) {
       compose = false;
     }
-    if (compose) cache.releaseScreen();
-    final screen = viewSpace && !compose ? _screenSnapshot(cache) : null;
+    if (compose && !_viewMoving) cache.releaseScreen();
+    final screen = viewSpace && !compose
+        ? _screenSnapshot(layer, cache)
+        : null;
 
     if (screen != null && cache.pending.isEmpty && !hasActiveStroke) {
       if (kDebugMode) {
@@ -1611,17 +1720,20 @@ class DrawingController extends ChangeNotifier {
 
     if (screen == null &&
         useDocumentRaster &&
-        cache.image == null &&
+        (cache.image == null || cache.imageStale) &&
         cache.base != null &&
         (compose || !hasActiveStroke) &&
         _shouldRasterize(layer, cache, force: !compose || _viewMoving)) {
+      cache.image?.dispose();
       cache.image = _rasterize(cache);
+      cache.imageStale = false;
       cache.previewOnly = !compose;
     }
 
     if (screen == null &&
         (useDocumentRaster || cache.base == null) &&
         cache.image != null &&
+        !cache.imageStale &&
         cache.pending.isEmpty &&
         !hasActiveStroke) {
       if (kDebugMode) {
@@ -1662,19 +1774,24 @@ class DrawingController extends ChangeNotifier {
         _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
       }
       _drawScreen(canvas, screen, ui.Paint());
-      for (final stroke in cache.pending) {
-        StrokeRenderer.paint(canvas, stroke);
-      }
+      _paintStrokesCulled(canvas, cache.pending, visibleDoc);
     } else {
       if (kDebugMode) {
         final rasterHit =
-            cache.image != null && (useDocumentRaster || cache.base == null);
+            cache.image != null &&
+            !cache.imageStale &&
+            (useDocumentRaster || cache.base == null);
         _perf?.recordLayerPath(
           rasterHit ? DebugRenderPath.documentRaster : DebugRenderPath.vector,
           cacheHit: rasterHit,
         );
       }
-      _paintLayerContent(canvas, cache, useDocumentRaster);
+      _paintLayerContent(
+        canvas,
+        cache,
+        useDocumentRaster,
+        visibleRect: viewSpace ? visibleDoc : null,
+      );
     }
     if (hasActiveStroke) paintActiveStroke(canvas);
     if (needsSaveLayer) canvas.restore();
@@ -1682,21 +1799,21 @@ class DrawingController extends ChangeNotifier {
 
   /// The snapshot matching the current view, made on demand while drawing.
   /// Null while the view moves, without vectors or when over the budget.
-  ui.Image? _screenSnapshot(_LayerCache cache) {
+  ui.Image? _screenSnapshot(SketchLayer layer, _LayerCache cache) {
     final size = _viewport.viewSize;
     if (_viewMoving || cache.base == null || size.isEmpty) return null;
     final dpr = devicePixelRatio;
-    final view = (
-      _viewport.origin,
-      _viewport.rotation,
-      _viewport.scale,
-      size,
-      dpr,
-    );
+    final view = _currentScreenViewKey();
     if (cache.screen != null && cache.screenView == view) return cache.screen;
     cache.releaseScreen();
     // Where every frame is rasterized anew, idle frames need the snapshot too.
-    if (!_rasterPreview && !_budget.cachedCompositing) return null;
+    // On desktop, heavy layers also keep a screen snapshot so subsequent
+    // settled/drawing/zoom frames avoid replaying hundreds of strokes.
+    if (!_rasterPreview &&
+        !_budget.cachedCompositing &&
+        !_isGestureProxyLayer(cache)) {
+      return null;
+    }
 
     final width = (size.width * dpr).ceil();
     final height = (size.height * dpr).ceil();
@@ -1709,13 +1826,28 @@ class DrawingController extends ChangeNotifier {
     if (used + width * height * 4 > _budget.maxScreenCacheBytes) return null;
 
     final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final visibleDoc = _document.bounds.intersect(_viewport.visibleDocumentRect);
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     _applyViewTransform(canvas, dpr);
-    cache.paintVectors(canvas);
+    if (cache.bakedStrokeCount > 0 &&
+        cache.bakedStrokeCount <= layer.strokes.length) {
+      _paintStrokesCulled(
+        canvas,
+        layer.strokes.take(cache.bakedStrokeCount),
+        visibleDoc,
+      );
+    } else {
+      cache.paintVectors(canvas);
+    }
     final picture = recorder.endRecording();
     cache.screen = picture.toImageSync(width, height);
     cache.screenView = view;
+    cache.screenOrigin = _viewport.origin;
+    cache.screenScale = _viewport.scale;
+    cache.screenRotation = _viewport.rotation;
+    cache.screenDpr = dpr;
+    cache.screenVisibleDocRect = visibleDoc;
     picture.dispose();
     if (kDebugMode && sw != null) {
       sw.stop();
@@ -1737,6 +1869,29 @@ class DrawingController extends ChangeNotifier {
         image,
         ui.Rect.fromLTWH(0, 0, width, height),
         ui.Rect.fromLTWH(0, 0, width / devicePixelRatio, height / devicePixelRatio),
+        paint..filterQuality = ui.FilterQuality.low,
+      )
+      ..restore();
+  }
+
+  /// Draws a previously captured screen snapshot mapped back into document space.
+  void _drawScreenProxy(
+    ui.Canvas canvas,
+    _LayerCache cache,
+    ui.Paint paint,
+  ) {
+    final image = cache.screen!;
+    final width = image.width.toDouble();
+    final height = image.height.toDouble();
+    canvas
+      ..save()
+      ..scale(1 / cache.screenScale)
+      ..rotate(-cache.screenRotation)
+      ..translate(-cache.screenOrigin.dx, -cache.screenOrigin.dy)
+      ..drawImageRect(
+        image,
+        ui.Rect.fromLTWH(0, 0, width, height),
+        ui.Rect.fromLTWH(0, 0, width / cache.screenDpr, height / cache.screenDpr),
         paint..filterQuality = ui.FilterQuality.low,
       )
       ..restore();
@@ -1783,12 +1938,13 @@ class DrawingController extends ChangeNotifier {
     return image;
   }
 
-  /// Appends the pending strokes of [cache] to its picture and rasters without
-  /// replaying what is already in them.
+  /// Appends the pending strokes of [cache] to its picture and active raster
+  /// without replaying what is already in them.
   void _bake(_LayerCache cache) {
     // Heavy layers keep the strokes sharp as vectors until they are rebuilt.
     if (cache.pending.isEmpty || cache.heavy) return;
     final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final bakedCount = cache.pending.length;
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     for (final stroke in cache.pending) {
@@ -1796,23 +1952,28 @@ class DrawingController extends ChangeNotifier {
     }
     final strokes = recorder.endRecording();
     cache.pending.clear();
+    cache.bakedStrokeCount += bakedCount;
 
-    final image = cache.image;
-    if (image != null) {
-      cache.image = _paintedOver(image, (canvas) {
-        canvas.scale(
-          image.width / _document.width,
-          image.height / _document.height,
-        );
-        canvas.drawPicture(strokes);
-      });
-    }
     final screen = cache.screen;
-    if (screen != null) {
+    if (screen != null && cache.screenView == _currentScreenViewKey()) {
       cache.screen = _paintedOver(screen, (canvas) {
         _applyViewTransform(canvas, devicePixelRatio);
         canvas.drawPicture(strokes);
       });
+      if (cache.image != null) cache.imageStale = true;
+    } else {
+      final image = cache.image;
+      if (image != null && !cache.imageStale) {
+        cache.image = _paintedOver(image, (canvas) {
+          canvas.scale(
+            image.width / _document.width,
+            image.height / _document.height,
+          );
+          canvas.drawPicture(strokes);
+        });
+      } else if (image != null) {
+        cache.imageStale = true;
+      }
     }
 
     if (cache.base == null) {
@@ -1842,10 +2003,13 @@ class DrawingController extends ChangeNotifier {
   void _paintLayerContent(
     ui.Canvas canvas,
     _LayerCache cache,
-    bool preferRaster,
-  ) {
+    bool preferRaster, {
+    ui.Rect? visibleRect,
+  }) {
     final image = cache.image;
-    if (image != null && (preferRaster || cache.base == null)) {
+    if (image != null &&
+        !cache.imageStale &&
+        (preferRaster || cache.base == null)) {
       canvas.drawImageRect(
         image,
         ui.Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
@@ -1855,9 +2019,7 @@ class DrawingController extends ChangeNotifier {
     } else {
       cache.paintVectors(canvas);
     }
-    for (final stroke in cache.pending) {
-      StrokeRenderer.paint(canvas, stroke);
-    }
+    _paintStrokesCulled(canvas, cache.pending, visibleRect);
   }
 
   _LayerCache _ensureCache(SketchLayer layer) {
@@ -1884,9 +2046,13 @@ class DrawingController extends ChangeNotifier {
     cache.dispose();
     cache.base = null;
     cache.image = null;
+    cache.imageStale = false;
     cache.previewOnly = false;
     cache.pending.clear();
     cache.strokesRef = layer.strokes;
+    cache.strokeCount = layer.strokes.length;
+    cache.pointCount = _pointCount(layer);
+    cache.bakedStrokeCount = layer.strokes.length;
     cache.heavy = _isHeavy(layer);
     _cacheRebuildCount++;
 

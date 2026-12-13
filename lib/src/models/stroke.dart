@@ -60,6 +60,7 @@ class StrokePoint {
 /// parameters. Changing the current brush settings or the built-in defaults
 /// never changes old artwork.
 final Expando<String> _packedPoints = Expando<String>();
+final Expando<Rect> _cachedBounds = Expando<Rect>();
 
 @immutable
 class Stroke {
@@ -126,7 +127,9 @@ class Stroke {
   bool get isEraser => tool == EditorTool.eraser;
 
   /// Bounds in document coordinates, expanded for the brush radius.
-  Rect get bounds {
+  Rect get bounds => _cachedBounds[this] ??= _computeBounds();
+
+  Rect _computeBounds() {
     if (points.isEmpty) return Rect.zero;
 
     var left = double.infinity;
