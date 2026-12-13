@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../fluent_icons.dart';
+import 'editor/symmetry.dart';
 
 enum AppLanguage {
   en('en', 'English'),
@@ -68,6 +69,8 @@ class AppSettings extends ChangeNotifier {
   static const _accentKey = 'sketch_accent_v1';
   static const _languageKey = 'sketch_language_v1';
   static const _diagnosticsKey = 'sketch_diagnostics_v1';
+  static const _symmetryKey = 'sketch_symmetry_v1';
+  static const _snappingKey = 'sketch_snapping_v1';
 
   AppTheme theme = AppTheme.system;
   AppFont font = AppFont.raleway;
@@ -75,6 +78,8 @@ class AppSettings extends ChangeNotifier {
   AppAccent accent = AppAccent.violet;
   AppLanguage language = AppLanguage.en;
   bool performanceOverlayEnabled = false;
+  bool snapping = true;
+  SymmetrySettings symmetry = const SymmetrySettings();
 
   AppSettings() {
     unawaited(_load());
@@ -123,6 +128,9 @@ class AppSettings extends ChangeNotifier {
       if (diagnosticsVal != null) {
         performanceOverlayEnabled = diagnosticsVal;
       }
+
+      snapping = prefs.getBool(_snappingKey) ?? true;
+      symmetry = SymmetrySettings.decode(prefs.getString(_symmetryKey));
 
       notifyListeners();
     } catch (error) {
@@ -181,6 +189,20 @@ class AppSettings extends ChangeNotifier {
     } catch (error) {
       debugPrint('Could not persist $key: $error');
     }
+  }
+
+  Future<void> setSymmetry(SymmetrySettings value) async {
+    if (symmetry == value) return;
+    symmetry = value;
+    notifyListeners();
+    await _persist(_symmetryKey, value.encode());
+  }
+
+  Future<void> setSnapping(bool value) async {
+    if (snapping == value) return;
+    snapping = value;
+    notifyListeners();
+    await _persistBool(_snappingKey, value);
   }
 
   Future<void> setPerformanceOverlayEnabled(bool value) async {

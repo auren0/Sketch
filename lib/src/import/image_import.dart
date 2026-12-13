@@ -1,10 +1,21 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 
-/// Refuse to decode anything larger: it would not fit in memory.
-const int _maxSourcePixels = 100000000;
+/// Refuse to decode anything larger: it would not fit in memory. A mobile
+/// browser tab has far less of it than an app.
+int get _maxSourcePixels =>
+    kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.iOS ||
+            defaultTargetPlatform == TargetPlatform.android)
+    ? 50000000
+    : 100000000;
+
+class ImageTooLargeException extends FormatException {
+  const ImageTooLargeException() : super('Image is too large');
+}
 
 enum ImageFormat { png, jpeg, webp, bmp }
 
@@ -77,7 +88,7 @@ PreparedImage prepareImage(ImageImportRequest request) {
   }
   final pixels = info.width * info.height;
   if (pixels > _maxSourcePixels) {
-    throw const FormatException('Image is too large');
+    throw const ImageTooLargeException();
   }
   final scale = [
     1.0,

@@ -59,6 +59,8 @@ class StrokePoint {
 /// A stroke owns every property needed to render it, including brush
 /// parameters. Changing the current brush settings or the built-in defaults
 /// never changes old artwork.
+final Expando<String> _packedPoints = Expando<String>();
+
 @immutable
 class Stroke {
   const Stroke({
@@ -163,7 +165,7 @@ class Stroke {
       'tilt': tiltEnabled,
       'seed': seed,
       // v3: compact delta/varint encoding. Older files use a `points` list.
-      'pq': PointCodec.encode(points),
+      'pq': _packedPoints[this] ??= PointCodec.encode(points),
       if (atop) 'atop': true,
     };
   }

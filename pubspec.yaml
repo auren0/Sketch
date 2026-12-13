@@ -44,6 +44,7 @@ dependencies:
   flutter_secure_storage: ^11.2.0
   crypto: ^3.0.8
   pasteboard: ^0.6.2
+  web: ^1.1.1
 
 dev_dependencies:
   flutter_test:
@@ -92,6 +93,24 @@ flutter:
           weight: 500
         - asset: assets/fonts/RobotoMono/RobotoMono-Bold.ttf
           weight: 700
+    - family: MontserratItalic
+      fonts:
+        - asset: assets/fonts/Montserrat/Montserrat-Italic.ttf
+    - family: RalewayItalic
+      fonts:
+        - asset: assets/fonts/Raleway/Raleway-Italic.ttf
+    - family: RobotoMonoItalic
+      fonts:
+        - asset: assets/fonts/RobotoMono/RobotoMono-Italic.ttf
+    - family: Lora
+      fonts:
+        - asset: assets/fonts/Lora/Lora-Regular.ttf
+    - family: LoraItalic
+      fonts:
+        - asset: assets/fonts/Lora/Lora-Italic.ttf
+    - family: Caveat
+      fonts:
+        - asset: assets/fonts/Caveat/Caveat-Regular.ttf
     - family: FluentSystemIcons-Regular
       fonts:
         - asset: assets/fonts/fluent/FluentSystemIcons-Regular.ttf

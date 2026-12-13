@@ -115,9 +115,9 @@ class AppStrings {
   String get projectImported =>
       _t('Проект импортирован', 'Project imported', 'Projekt importiert');
   String get importFailed => _t(
-    'Не удалось открыть файл проекта',
-    'Could not open the project file',
-    'Projektdatei konnte nicht geöffnet werden',
+    'Не удалось открыть файл проекта. Нужен файл .sketch или архив проектов.',
+    'Could not open the project file. Choose a .sketch file or a project archive.',
+    'Projektdatei konnte nicht geöffnet werden. Wählen Sie eine .sketch-Datei oder ein Projektarchiv.',
   );
   String get importTooLarge => _t(
     'Файл слишком большой для импорта',
@@ -130,14 +130,14 @@ class AppStrings {
     'Diese Datei wurde mit einer neueren Sketch-Version erstellt',
   );
   String get exportFailed => _t(
-    'Не удалось экспортировать проект',
-    'Could not export the project',
-    'Projekt konnte nicht exportiert werden',
+    'Не удалось экспортировать проект. Проверьте свободное место и повторите.',
+    'Could not export the project. Check free space and try again.',
+    'Projekt konnte nicht exportiert werden. Prüfen Sie den Speicherplatz und versuchen Sie es erneut.',
   );
   String get imageExportFailed => _t(
-    'Не удалось экспортировать изображение',
-    'Could not export the image',
-    'Bild konnte nicht exportiert werden',
+    'Не удалось экспортировать изображение. Проверьте свободное место и повторите.',
+    'Could not export the image. Check free space and try again.',
+    'Bild konnte nicht exportiert werden. Prüfen Sie den Speicherplatz und versuchen Sie es erneut.',
   );
   String get exportSaved =>
       _t('Экспорт сохранён', 'Export saved', 'Export gespeichert');
@@ -430,6 +430,11 @@ class AppStrings {
     'Could not open the image. PNG, JPEG and WebP are supported',
     'Bild konnte nicht geöffnet werden. PNG, JPEG und WebP werden unterstützt',
   );
+  String get imageTooLarge => _t(
+    'Изображение слишком большое для этого устройства. Уменьшите его и повторите',
+    'The image is too large for this device. Make it smaller and try again',
+    'Das Bild ist für dieses Gerät zu groß. Verkleinern Sie es und versuchen Sie es erneut',
+  );
   String get clipboardNoImage => _t(
     'В буфере обмена нет изображения',
     'There is no image on the clipboard',
@@ -440,6 +445,60 @@ class AppStrings {
   String get shapeRectangle => _t('Прямоугольник', 'Rectangle', 'Rechteck');
   String get shapeEllipse => _t('Эллипс', 'Ellipse', 'Ellipse');
   String get shapeTriangle => _t('Треугольник', 'Triangle', 'Dreieck');
+  String get snapping => _t('Привязка', 'Snapping', 'Einrasten');
+  String get snappingDescription => _t(
+    'Выравнивание фигур, текста и выделения. Alt во время перетаскивания отключает.',
+    'Aligns shapes, text and selections. Alt while dragging turns it off.',
+    'Richtet Formen, Text und Auswahl aus. Alt beim Ziehen schaltet es ab.',
+  );
+  String get textTool => _t('Текст', 'Text', 'Text');
+  String get textNew => _t('Новый текст', 'New text', 'Neuer Text');
+  String get textEdit => _t('Изменить текст', 'Edit text', 'Text bearbeiten');
+  String get textHint => _t('Введите текст', 'Enter text', 'Text eingeben');
+  String get textFont => _t('Шрифт', 'Font', 'Schriftart');
+  String get textSize => _t('Размер', 'Size', 'Größe');
+  String get textBold => _t('Жирный', 'Bold', 'Fett');
+  String get textItalic => _t('Курсив', 'Italic', 'Kursiv');
+  String get textAlignLeft => _t('По левому краю', 'Align left', 'Linksbündig');
+  String get textAlignCenter => _t('По центру', 'Center', 'Zentriert');
+  String get textAlignRight =>
+      _t('По правому краю', 'Align right', 'Rechtsbündig');
+  String get textLineSpacing =>
+      _t('Межстрочный интервал', 'Line spacing', 'Zeilenabstand');
+  String get textLetterSpacing =>
+      _t('Межбуквенный интервал', 'Letter spacing', 'Zeichenabstand');
+  String get textTransform =>
+      _t('Переместить / повернуть', 'Move / rotate', 'Bewegen / drehen');
+  String get textUnsupported => _t(
+    'Эти символы (например, эмодзи) не поддерживаются шрифтами и убраны.',
+    'These characters (such as emoji) are not in the fonts and were removed.',
+    'Diese Zeichen (z. B. Emojis) fehlen in den Schriften und wurden entfernt.',
+  );
+  String get textChanged => _t(
+    'Рисунок изменился, текст не сохранён.',
+    'The drawing changed; the text was not saved.',
+    'Die Zeichnung wurde geändert; der Text wurde nicht gespeichert.',
+  );
+  String get symmetry => _t('Симметрия', 'Symmetry', 'Symmetrie');
+  String get symmetryOff => _t('Выкл.', 'Off', 'Aus');
+  String get symmetryVertical =>
+      _t('Вертикальная ось', 'Vertical axis', 'Vertikale Achse');
+  String get symmetryHorizontal =>
+      _t('Горизонтальная ось', 'Horizontal axis', 'Horizontale Achse');
+  String get symmetryQuad => _t('Обе оси', 'Both axes', 'Beide Achsen');
+  String get symmetryRadial => _t('Радиальная', 'Radial', 'Radial');
+  String get symmetrySegments => _t('Сегменты', 'Segments', 'Segmente');
+  String get symmetryMirror =>
+      _t('Отражать сегменты', 'Mirror segments', 'Segmente spiegeln');
+  String get symmetryMoveAxis =>
+      _t('Переместить ось', 'Move axis', 'Achse verschieben');
+  String get symmetryMoveHint => _t(
+    'Перетащите по холсту, чтобы переместить ось',
+    'Drag on the canvas to move the axis',
+    'Auf der Zeichenfläche ziehen, um die Achse zu verschieben',
+  );
+  String get symmetryResetCenter =>
+      _t('Вернуть ось в центр', 'Reset axis to center', 'Achse zentrieren');
   String get strokeWidth =>
       _t('Толщина контура', 'Stroke width', 'Konturstärke');
   String get shapeFill => _t('Заливка', 'Fill', 'Füllung');
@@ -876,15 +935,75 @@ class AppStrings {
   // Gestures / hints
   // ---------------------------------------------------------------------------
 
-  String get gestureHintTitle =>
-      _t('Как рисовать', 'How to draw', 'So wird gezeichnet');
-  String get gestureHintBody => _t(
-    'Рисуйте одним пальцем или стилусом.\n'
-        'Двумя пальцами — масштаб и перемещение холста.',
-    'Draw with one finger or a stylus.\n'
-        'Use two fingers to zoom and move the canvas.',
-    'Zeichnen Sie mit einem Finger oder Stift.\n'
-        'Mit zwei Fingern zoomen und die Leinwand verschieben.',
+  List<(String, String)> get tourSteps => [
+    (
+      _t('Все инструменты', 'All the tools', 'Alle Werkzeuge'),
+      _t(
+        'Если панель инструментов не помещается, прокрутите её пальцем: '
+            'стрелка на краю показывает, что есть ещё.',
+        'If the tool bar does not fit, swipe it: an arrow at the edge '
+            'shows there is more.',
+        'Passt die Werkzeugleiste nicht ganz, wischen Sie darin: Ein Pfeil '
+            'am Rand zeigt, dass es weitergeht.',
+      ),
+    ),
+    (
+      layers,
+      _t(
+        'Кнопка «Слои» всегда на месте — в конце панели инструментов.',
+        'The Layers button is always there, at the end of the tool bar.',
+        'Die Taste „Ebenen“ ist immer da – am Ende der Werkzeugleiste.',
+      ),
+    ),
+    (
+      _t('Два пальца', 'Two fingers', 'Zwei Finger'),
+      _t(
+        'Двумя пальцами можно приближать, двигать и поворачивать холст.',
+        'Use two fingers to zoom, move and rotate the canvas.',
+        'Mit zwei Fingern zoomen, verschieben und drehen Sie die '
+            'Zeichenfläche.',
+      ),
+    ),
+    (
+      _t('Отмена и повтор', 'Undo and redo', 'Rückgängig und Wiederholen'),
+      _t(
+        'Стрелки вверху справа отменяют и возвращают действия.',
+        'The arrows at the top right undo and redo your actions.',
+        'Die Pfeile oben rechts machen Schritte rückgängig und stellen sie '
+            'wieder her.',
+      ),
+    ),
+    (
+      _t('Синхронизация', 'Sync', 'Synchronisierung'),
+      _t(
+        'По желанию: «Ещё» (⋯) → «Настройки». Без аккаунта всё работает.',
+        'Optional: More (⋯) → Settings. Everything works without an account.',
+        'Optional: Mehr (⋯) → Einstellungen. Alles geht auch ohne Konto.',
+      ),
+    ),
+  ];
+  String get tourNext => _t('Далее', 'Next', 'Weiter');
+  String get tourSkip => _t('Пропустить', 'Skip', 'Überspringen');
+  String get tips => _t('Подсказки', 'Tips', 'Tipps');
+  String get showTipsAgain =>
+      _t('Показать подсказки снова', 'Show tips again', 'Tipps erneut zeigen');
+  String get tipsWillShow => _t(
+    'Подсказки появятся в редакторе',
+    'The tips will appear in the editor',
+    'Die Tipps erscheinen im Editor',
+  );
+  String get syncFailedExplain => _t(
+    'Не удалось синхронизировать. Проекты сохранены на этом устройстве, '
+        'попробуйте ещё раз позже.',
+    'Sync failed. Your projects are saved on this device; try again later.',
+    'Synchronisierung fehlgeschlagen. Ihre Projekte sind auf diesem Gerät '
+        'gespeichert; versuchen Sie es später erneut.',
+  );
+  String get syncOfflineExplain => _t(
+    'Нет подключения к интернету. Проекты сохранены на этом устройстве.',
+    'No internet connection. Your projects are saved on this device.',
+    'Keine Internetverbindung. Ihre Projekte sind auf diesem Gerät '
+        'gespeichert.',
   );
   String get gestures => _t('Жесты', 'Gestures', 'Gesten');
   String get gesturesExtended => _t(

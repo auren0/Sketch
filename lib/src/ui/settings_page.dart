@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../fluent_icons.dart';
 import '../settings.dart';
+import '../storage/project_store.dart';
 import '../strings.dart';
 import '../sync/auth/auth_service.dart';
 import '../sync/sync_service.dart';
@@ -173,6 +174,45 @@ class SettingsPage extends StatelessWidget {
                           unawaited(settings.setPerformanceOverlayEnabled(val)),
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  _SettingsSection(
+                    icon: Icons.align_horizontal_center,
+                    title: s.snapping,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          s.snappingDescription,
+                          style: theme.textTheme.bodySmall,
+                        ),
+                        const SizedBox(height: 12),
+                        FilterChip(
+                          label: Text(s.snapping),
+                          selected: settings.snapping,
+                          onSelected: (value) =>
+                              unawaited(settings.setSnapping(value)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _SettingsSection(
+                    icon: FluentIcons.info_24_regular,
+                    title: s.tips,
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        await EditorPreferences().setTourSeen(false);
+                        messenger
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(content: Text(s.tipsWillShow)),
+                          );
+                      },
+                      icon: const Icon(Icons.replay),
+                      label: Text(s.showTipsAgain),
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -220,7 +260,6 @@ class _SettingsSection extends StatelessWidget {
   }
 }
 
-
 /// Optional Google Drive sync. Sign-in only ever starts from this screen.
 class _SyncSection extends StatefulWidget {
   const _SyncSection({required this.sync, required this.strings});
@@ -251,6 +290,20 @@ class _SyncSectionState extends State<_SyncSection> {
     } finally {
       if (mounted) setState(() => _working = false);
     }
+  }
+
+  Future<void> _syncNow() async {
+    final messenger = ScaffoldMessenger.of(context);
+    await widget.sync.syncNow();
+    final message = switch (widget.sync.phase) {
+      SyncPhase.offline => widget.strings.syncOfflineExplain,
+      SyncPhase.error => widget.strings.syncFailedExplain,
+      _ => null,
+    };
+    if (message == null || !mounted) return;
+    messenger
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   String _phaseText(AppStrings s) => switch (widget.sync.phase) {
@@ -310,7 +363,7 @@ class _SyncSectionState extends State<_SyncSection> {
                           : () => unawaited(
                               sync.phase == SyncPhase.authRequired
                                   ? _signIn()
-                                  : sync.syncNow(),
+                                  : _syncNow(),
                             ),
                       icon: const Icon(Icons.sync),
                       label: Text(

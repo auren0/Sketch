@@ -7,15 +7,17 @@ import 'ids.dart';
 import 'layer.dart';
 import 'raster.dart';
 import 'stroke.dart';
+import 'text_item.dart';
 
 /// Current native project format version.
 ///
 /// v1 was the original flat `DrawingProject` JSON. v2 adds document settings
 /// and a layer stack. v3 stores stroke points in a compact packed form
-/// (`pq`). v4 adds images in layers and is written only when a document has
-/// them, so other projects stay readable by older builds. Older versions are
-/// read and migrated automatically on open.
-const int kProjectFormatVersion = 4;
+/// (`pq`). v4 adds images in layers and v5 text objects; each is written only
+/// when a document needs it, so other projects stay readable by older builds.
+/// Older versions are read and migrated automatically on open.
+const int kProjectFormatVersion = 5;
+const int kImageFormatVersion = 4;
 const int kVectorFormatVersion = 3;
 
 const String kProjectFormatName = 'sketch';
@@ -108,9 +110,20 @@ class SketchDocument {
 
   bool get hasRaster => rasterItems.isNotEmpty;
 
+  bool get hasText =>
+      layers.any((layer) => layer.strokes.any((s) => s is TextItem));
+
+  /// The oldest format that keeps everything of this document.
+  int get formatVersion => hasText
+      ? kProjectFormatVersion
+      : needsProtectedFormat
+      ? kImageFormatVersion
+      : kVectorFormatVersion;
+
   /// Whether older builds would show this project wrongly or lose settings by
-  /// saving it, so it is written as [kProjectFormatVersion].
+  /// saving it.
   bool get needsProtectedFormat =>
+      hasText ||
       hasRaster ||
       layers.any(
         (l) =>
@@ -218,9 +231,7 @@ class SketchDocument {
   Map<String, dynamic> toJson() {
     return {
       'format': kProjectFormatName,
-      'version': needsProtectedFormat
-          ? kProjectFormatVersion
-          : kVectorFormatVersion,
+      'version': formatVersion,
       'document': {
         'id': id,
         'name': name,

@@ -37,7 +37,7 @@ performance and memory investigation is documented in
   by 90° or 180°; each is one undo step. Sides from 16 to 4096 px.
 - **Projects:** new-project sheet with size presets, custom dimensions,
   orientation and solid/transparent backgrounds; versioned `.sketch` format
-  (v3; v4 when it holds images or fills) with automatic migration of older
+  (v3; v4 when it holds images or fills, v5 with text) with automatic migration of older
   versions; autosave, dirty-state indicator, backup and save-error handling;
   project import/export.
 - **Raster:** bucket fill (tolerance, gap closing, all layers or active layer)
@@ -49,6 +49,26 @@ performance and memory investigation is documented in
 - **Persistence:** the existing project library key is preserved and migrated;
   drawings are stored as versioned JSON with a backup copy.
 
+- **Text:** editable text objects in layers: five bundled fonts, size, color,
+  bold, italic, alignment, line and letter spacing. Tap a text to edit it; move,
+  rotate and scale it with the selection tool. Glyphs stay vector sharp. Only
+  characters of the bundled fonts are accepted (no emoji or CJK), so a project
+  looks the same on every device. A project with text is saved as v5 (locally
+  `<id>.sketch5`; the last v3/v4 file is kept as a backup), so older builds
+  refuse it.
+
+### Bundled text fonts
+
+Unmodified files from the projects or
+[google/fonts](https://github.com/google/fonts); all support Latin and Cyrillic.
+
+| Font | License | License file |
+|---|---|---|
+| Montserrat | SIL OFL 1.1 | `assets/fonts/Montserrat/OFL.txt` |
+| Raleway | SIL OFL 1.1 | `assets/fonts/Raleway/OFL.txt` |
+| Roboto Mono | SIL OFL 1.1 | `assets/fonts/RobotoMono/OFL.txt` |
+| Lora | SIL OFL 1.1 | `assets/fonts/Lora/OFL.txt` |
+| Caveat | SIL OFL 1.1 | `assets/fonts/Caveat/OFL.txt` |
 ## Architecture
 
 ```
@@ -98,10 +118,14 @@ store persistence, PNG/JPEG export and responsive editor widget flows.
 
 ## Known limitations
 
-- Not implemented yet: layer groups and masks, reference images, symmetry, text
-  and two-finger rotation.
+- Not implemented yet: layer groups and masks and reference images.
+- Erasers drawn over a text stay where they are when its content is edited.
 - Storage uses the legacy `SharedPreferences` project library plus a backup.
   Moving very large libraries to atomic per-project files is planned.
+- Web: projects are stored in IndexedDB (older `localStorage` copies move there
+  when opened). Static layers are drawn from document rasters while the view
+  moves.
+  Safari runs CanvasKit only (no skwasm); iPad and Android pens are untested.
 - Airbrush long active strokes still cost more than pencil/ink; a 1000-stroke
   document measured ~18 ms average in the final window of a synthetic live
   stroke. Physical low-memory devices were not profiled.

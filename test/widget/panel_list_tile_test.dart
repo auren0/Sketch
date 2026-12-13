@@ -65,6 +65,8 @@ void main() {
         // Open brush settings panel
         final brushSettingsButton = find.byTooltip('Настройки кисти');
         expect(brushSettingsButton, findsOneWidget);
+        await tester.ensureVisible(brushSettingsButton);
+        await tester.pumpAndSettle();
         await tester.tap(brushSettingsButton);
         await tester.pumpAndSettle();
 
@@ -131,6 +133,8 @@ void main() {
       // Open layers panel
       final layersButton = find.byTooltip('Слои');
       expect(layersButton, findsOneWidget);
+      await tester.ensureVisible(layersButton);
+      await tester.pumpAndSettle();
       await tester.tap(layersButton);
       await tester.pumpAndSettle();
 
@@ -146,6 +150,8 @@ void main() {
       expect(find.byType(LayersPanelBody), findsNothing);
 
       // Open layers panel again
+      await tester.ensureVisible(layersButton);
+      await tester.pumpAndSettle();
       await tester.tap(layersButton);
       await tester.pumpAndSettle();
       expect(find.byType(LayersPanelBody), findsOneWidget);

@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 
+import '../models/boxed_item.dart';
 import '../models/brush.dart';
 import '../models/ids.dart';
 import '../models/raster.dart';
@@ -209,11 +210,11 @@ BoxTransform dragTransform({
 // Items
 // ---------------------------------------------------------------------------
 
-/// Corners of an image, clockwise from its own top left.
-List<Offset> rasterCorners(RasterItem item) {
+/// Corners of an image or text, clockwise from its own top left.
+List<Offset> rasterCorners(BoxedItem item) {
   final center = item.center;
-  final w = item.width * item.scaleX.abs() / 2;
-  final h = item.height * item.scaleY.abs() / 2;
+  final w = item.boxSize.width * item.scaleX.abs() / 2;
+  final h = item.boxSize.height * item.scaleY.abs() / 2;
   return [
     for (final corner in [
       Offset(-w, -h),
@@ -227,7 +228,7 @@ List<Offset> rasterCorners(RasterItem item) {
 
 /// The area an item visibly covers, tighter than the render bounds.
 Rect itemBox(Stroke item) {
-  if (item is RasterItem) return item.bounds;
+  if (item is BoxedItem) return boundsOfPoints(rasterCorners(item));
   if (item.points.isEmpty) return Rect.zero;
   var left = double.infinity, top = double.infinity;
   var right = double.negativeInfinity, bottom = double.negativeInfinity;
@@ -322,7 +323,7 @@ bool itemIntersects(Stroke item, List<Offset> polygon, Rect polygonBounds) {
   if (polygon.length < 3 || !_overlaps(itemBox(item), polygonBounds)) {
     return false;
   }
-  if (item is RasterItem) {
+  if (item is BoxedItem) {
     final quad = rasterCorners(item);
     if (quad.any((p) => polygonContains(polygon, p))) return true;
     if (polygon.any((p) => polygonContains(quad, p))) return true;
@@ -359,8 +360,8 @@ Stroke? itemAt(List<Stroke> items, Offset point, double reach) {
   for (final under in const [false, true]) {
     for (final item in items.reversed) {
       if (item.isEraser) continue;
-      if (item is RasterItem) {
-        if (item.behind == under &&
+      if (item is BoxedItem) {
+        if ((item is RasterItem && item.behind) == under &&
             polygonContains(rasterCorners(item), point)) {
           return item;
         }
@@ -381,7 +382,7 @@ bool eraserTouches(Stroke eraser, Stroke item) {
   }
   final radius = eraser.size / 2;
   final points = eraser.points;
-  final quad = item is RasterItem ? rasterCorners(item) : null;
+  final quad = item is BoxedItem ? rasterCorners(item) : null;
   for (var i = 0; i < math.max(1, points.length - 1); i++) {
     final a = points[i].position;
     final b = points[math.min(i + 1, points.length - 1)].position;
@@ -415,7 +416,7 @@ class LayerRun {
 /// Whether the eraser or alpha-locked item [modifier] changes how [target]
 /// looks.
 bool affects(Stroke modifier, Stroke target) {
-  if (modifier is! RasterItem) return eraserTouches(modifier, target);
+  if (modifier is! BoxedItem) return eraserTouches(modifier, target);
   final quad = rasterCorners(modifier);
   return itemIntersects(target, quad, boundsOfPoints(quad));
 }
@@ -460,10 +461,11 @@ Stroke copyItem(Stroke item, {RasterAsset? asset}) => item is RasterItem
     : item.copyWith(id: newId());
 
 /// Bakes [transform] into an item of a selection centred at [center]. Vector
-/// points move; images only change their placement and are never resampled.
+/// points move; images and texts only change their placement and are never
+/// resampled.
 Stroke transformItem(Stroke item, BoxTransform transform, Offset center) {
   if (transform.isIdentity) return item;
-  if (item is RasterItem) {
+  if (item is BoxedItem) {
     // The columns of transform x rotation x scale give the new parameters.
     Offset axis(Offset local) {
       final turned = _rotate(local, item.rotation);
@@ -477,11 +479,8 @@ Stroke transformItem(Stroke item, BoxTransform transform, Offset center) {
     final y = axis(Offset(0, item.scaleY));
     final scaleX = x.distance;
     final scaleY = (x.dx * y.dy - x.dy * y.dx) / scaleX;
-    final newCenter = transform.apply(item.center, center);
-    return item.copyWith(
-      position:
-          newCenter -
-          Offset(item.width * scaleX / 2, item.height * scaleY.abs() / 2),
+    return item.placed(
+      center: transform.apply(item.center, center),
       scaleX: scaleX,
       scaleY: scaleY,
       rotation: x.direction,
@@ -502,10 +501,10 @@ Stroke transformItem(Stroke item, BoxTransform transform, Offset center) {
   );
 }
 
-/// Whether an image keeps right angles when its two axes are scaled
-/// differently, so that no resampling is needed.
+/// Whether an image or text keeps right angles when its two axes are scaled
+/// differently, so that it is not sheared.
 bool allowsFreeScale(Stroke item) {
-  if (item is! RasterItem) return true;
+  if (item is! BoxedItem) return true;
   final quarters = item.rotation / (math.pi / 2);
   return (quarters - quarters.round()).abs() < 0.001;
 }

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
 
@@ -9,6 +10,7 @@ import 'package:sketch/src/models/layer.dart';
 import 'package:sketch/src/models/stroke.dart';
 import 'package:sketch/src/rendering/document_renderer.dart';
 import 'package:sketch/src/rendering/stroke_renderer.dart';
+import 'package:sketch/src/storage/project_store.dart';
 
 const _view = Size(300, 360);
 
@@ -248,5 +250,132 @@ void main() {
       await DocumentRenderer.renderToImage(document, includeBackground: false),
     );
     expect(exported / direct, closeTo(1, 0.05));
+  });
+
+  test('reopened project stays as sharp as fresh project when zooming', () async {
+    final tempDir = await Directory.systemTemp.createTemp('sketch_sharpness_');
+    addTearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+    final store = ProjectStore(directory: tempDir);
+
+    // (a) Freshly created project drawn in memory.
+    final blank = SketchDocument.blank(name: 'fresh', width: 200, height: 220);
+    final fresh = DrawingController(document: blank)
+      ..devicePixelRatio = 3.0
+      ..setViewSize(_view);
+    addTearDown(fresh.dispose);
+
+    // Render empty canvas once as the editor does before drawing.
+    await _screen(fresh, (canvas) {
+      for (final layer in fresh.document.layers) {
+        fresh.paintLayer(canvas, layer, viewSpace: true);
+      }
+    });
+
+    fresh.setTool(EditorTool.ink);
+    fresh.setBrushSize(1.5);
+    fresh.setColor(const Color(0xFF101010));
+    for (var i = 0; i < 12; i++) {
+      final y0 = 15.0 + i * 14.0;
+      expect(fresh.beginStroke(Offset(15, y0)), isTrue);
+      for (var p = 1; p < 12; p++) {
+        fresh.extendStroke(Offset(15 + 170 * p / 11, y0 + 24 * p / 11));
+      }
+      fresh.endStroke();
+    }
+
+    // (b) Save and reload the same document from storage, plus a 40-stroke
+    // cached-threshold document.
+    await store.save(fresh.document);
+    final reloadedDoc = await store.loadOne(fresh.document.id);
+    expect(reloadedDoc, isNotNull);
+
+    final cachedDoc = _document(_lines(40, 20));
+    await store.save(cachedDoc);
+    final reloadedCachedDoc = await store.loadOne(cachedDoc.id);
+    expect(reloadedCachedDoc, isNotNull);
+
+    final freshResults = <String, double>{};
+    final reloadedResults = <String, double>{};
+    final cachedReloadedResults = <String, double>{};
+
+    for (final dpr in [1.0, 2.0, 3.0]) {
+      for (final zoom in [0.9, 1.0, 2.0, 3.0]) {
+        final key = 'dpr$dpr zoom$zoom';
+        final center = _view.center(Offset.zero);
+
+        // Fresh controller: zoom in/out (during gesture and after settle).
+        fresh.devicePixelRatio = dpr;
+        fresh.zoomAt(center, zoom / fresh.viewport.scale);
+        freshResults['zooming $key'] = await _sharpness(fresh);
+        await _settle();
+        freshResults['settled $key'] = await _sharpness(fresh);
+
+        // Reopened controller: open from storage, zoom in/out (during and after).
+        final reopened = DrawingController(document: reloadedDoc!)
+          ..devicePixelRatio = dpr
+          ..setViewSize(_view);
+        addTearDown(reopened.dispose);
+        // Initial paint at rest before zooming, matching real editor lifecycle.
+        await _sharpness(reopened);
+        reopened.zoomAt(center, zoom / reopened.viewport.scale);
+        reloadedResults['zooming $key'] = await _sharpness(reopened);
+        await _settle();
+        reloadedResults['settled $key'] = await _sharpness(reopened);
+
+        // Reopened 40-stroke cached-threshold document.
+        final reopenedCached = DrawingController(document: reloadedCachedDoc!)
+          ..devicePixelRatio = dpr
+          ..setViewSize(_view);
+        addTearDown(reopenedCached.dispose);
+        await _sharpness(reopenedCached);
+        reopenedCached.zoomAt(center, zoom / reopenedCached.viewport.scale);
+        cachedReloadedResults['zooming $key'] = await _sharpness(
+          reopenedCached,
+        );
+        await _settle();
+        cachedReloadedResults['settled $key'] = await _sharpness(
+          reopenedCached,
+        );
+      }
+    }
+
+    for (final label in ['zooming', 'settled']) {
+      final fVals = freshResults.entries.where((e) => e.key.startsWith(label));
+      final rVals = reloadedResults.entries.where(
+        (e) => e.key.startsWith(label),
+      );
+      final cVals = cachedReloadedResults.entries.where(
+        (e) => e.key.startsWith(label),
+      );
+      final fWorst = fVals.reduce((a, b) => a.value < b.value ? a : b);
+      final rWorst = rVals.reduce((a, b) => a.value < b.value ? a : b);
+      final cWorst = cVals.reduce((a, b) => a.value < b.value ? a : b);
+      // ignore: avoid_print
+      print(
+        'fresh $label worst ${fWorst.value.toStringAsFixed(2)} (${fWorst.key}), '
+        'reloaded $label worst ${rWorst.value.toStringAsFixed(2)} (${rWorst.key}), '
+        'reloaded-cached $label worst ${cWorst.value.toStringAsFixed(2)} (${cWorst.key})',
+      );
+    }
+
+    expect(
+      freshResults.entries.where((e) => e.value < 0.95).map((e) => e.key),
+      isEmpty,
+      reason: 'Fresh project should stay sharp during and after zoom',
+    );
+    expect(
+      reloadedResults.entries.where((e) => e.value < 0.95).map((e) => e.key),
+      isEmpty,
+      reason: 'Reopened project should stay sharp during and after zoom',
+    );
+    expect(
+      cachedReloadedResults.entries
+          .where((e) => e.value < 0.95)
+          .map((e) => e.key),
+      isEmpty,
+      reason: 'Reopened cached project should stay sharp during and after zoom',
+    );
   });
 }

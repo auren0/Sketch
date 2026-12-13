@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import '../models/boxed_item.dart';
 import '../models/document.dart';
 import '../models/layer.dart';
-import '../models/raster.dart';
 import 'raster_images.dart';
 import 'stroke_renderer.dart';
 
@@ -209,8 +209,8 @@ abstract final class DocumentRenderer {
         applyOpacity: true,
         paintContent: (contentCanvas, currentLayer) {
           for (final stroke in currentLayer.strokes) {
-            // Images are cheap to draw and never dropped from previews.
-            if (stroke is! RasterItem && remaining-- <= 0) continue;
+            // Images and texts are cheap and never dropped from previews.
+            if (stroke is! BoxedItem && remaining-- <= 0) continue;
             StrokeRenderer.paint(
               contentCanvas,
               stroke,

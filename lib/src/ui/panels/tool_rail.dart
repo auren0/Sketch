@@ -17,6 +17,8 @@ class ToolRail extends StatelessWidget {
     required this.onLayers,
     required this.onShapes,
     required this.onFill,
+    required this.onText,
+    required this.onSymmetry,
     this.brushSettingsOpen = false,
     this.layersOpen = false,
   });
@@ -28,8 +30,13 @@ class ToolRail extends StatelessWidget {
   final VoidCallback onLayers;
   final VoidCallback onShapes;
   final VoidCallback onFill;
+  final VoidCallback onSymmetry;
+  final VoidCallback onText;
   final bool brushSettingsOpen;
   final bool layersOpen;
+
+  static const double _buttonSize = 44;
+  static const double _itemGap = 2;
 
   static const List<EditorTool> tools = [
     EditorTool.pencil,
@@ -51,104 +58,158 @@ class ToolRail extends StatelessWidget {
   Widget _build(BuildContext context) {
     final s = AppStrings.of(context);
     final vertical = axis == Axis.vertical;
-    final compact = !vertical;
+    const buttonSize = _buttonSize;
 
-    final drawingTools = <Widget>[
+    final drawingGroup = <Widget>[
       for (final tool in tools)
         SketchIconButton(
           icon: iconForTool(tool),
           tooltip: '${s.toolLabel(tool)}  •  ${_shortcut(tool)}',
           selected: _isSelected(tool),
-          size: compact ? 42 : 46,
+          size: buttonSize,
           onTap: () => controller.setTool(tool),
         ),
       SketchIconButton(
         icon: FluentIcons.eraser_24_regular,
         tooltip: '${s.toolLabel(EditorTool.eraser)}  •  E',
         selected: _isSelected(EditorTool.eraser),
-        size: compact ? 42 : 46,
+        size: buttonSize,
         onTap: () => controller.setTool(EditorTool.eraser),
       ),
+    ];
+
+    final creationGroup = <Widget>[
       SketchIconButton(
         icon: Icons.format_color_fill,
         tooltip: '${s.bucketFill}  •  G',
         selected: controller.fillActive,
-        size: compact ? 42 : 46,
+        size: buttonSize,
         onTap: onFill,
-      ),
-      SketchIconButton(
-        icon: Icons.highlight_alt,
-        tooltip: '${s.selectTool}  •  M',
-        selected: controller.selectActive,
-        size: compact ? 42 : 46,
-        onTap: controller.selectSelectionTool,
       ),
       SketchIconButton(
         icon: Icons.category_outlined,
         tooltip: s.shapes,
         selected: controller.shapeKind != null,
-        size: compact ? 42 : 46,
+        size: buttonSize,
         onTap: onShapes,
       ),
+      SketchIconButton(
+        icon: Icons.title,
+        tooltip: '${s.textTool}  •  T',
+        selected: controller.textActive,
+        size: buttonSize,
+        onTap: onText,
+      ),
+    ];
+
+    final transformGroup = <Widget>[
+      SketchIconButton(
+        icon: Icons.highlight_alt,
+        tooltip: '${s.selectTool}  •  M',
+        selected: controller.selectActive,
+        size: buttonSize,
+        onTap: controller.selectSelectionTool,
+      ),
+      SketchIconButton(
+        icon: Icons.flip,
+        tooltip: s.symmetry,
+        selected: controller.symmetry.isActive,
+        size: buttonSize,
+        onTap: onSymmetry,
+      ),
+    ];
+
+    final colorGroup = <Widget>[
       SketchIconButton(
         icon: FluentIcons.eyedropper_24_regular,
         tooltip: '${s.toolLabel(EditorTool.eyedropper)}  •  I',
         selected: controller.selectedTool == EditorTool.eyedropper,
-        size: compact ? 42 : 46,
+        size: buttonSize,
         onTap: () => controller.setTool(EditorTool.eyedropper),
       ),
       _ColorButton(
         color: controller.currentColor,
         tooltip: s.color,
         onTap: onColorTap,
-        size: compact ? 42 : 46,
+        size: buttonSize,
       ),
     ];
 
-    final editorPanels = <Widget>[
+    final panelGroup = <Widget>[
       SketchIconButton(
-        icon: FluentIcons.paint_brush_24_regular,
+        icon: Icons.tune,
         tooltip: s.brushSettings,
         selected: brushSettingsOpen,
         isPanel: true,
-        size: compact ? 42 : 46,
+        size: buttonSize,
         onTap: onBrushSettings,
       ),
-      SketchIconButton(
-        icon: FluentIcons.layer_24_regular,
-        tooltip: s.layers,
-        selected: layersOpen,
-        isPanel: true,
-        size: compact ? 42 : 46,
-        onTap: onLayers,
-      ),
     ];
 
-    final children = <Widget>[
-      ...drawingTools,
-      PanelDivider(vertical: vertical),
-      ...editorPanels,
-    ];
+    // Pinned outside the scrolling area: it never has to be searched for.
+    final layersButton = SketchIconButton(
+      icon: FluentIcons.layer_24_regular,
+      tooltip: s.layers,
+      label: s.layers,
+      selected: layersOpen,
+      isPanel: true,
+      size: buttonSize,
+      onTap: onLayers,
+    );
 
-    if (vertical) {
-      return SketchPanel(
-        padding: const EdgeInsets.all(4),
-        child: SizedBox(
-          width: 56,
-          child: Column(mainAxisSize: MainAxisSize.min, children: children),
-        ),
-      );
+    final groups = [
+      drawingGroup,
+      creationGroup,
+      transformGroup,
+      colorGroup,
+      panelGroup,
+    ];
+    final children = <Widget>[];
+    for (var g = 0; g < groups.length; g++) {
+      if (g > 0) children.add(PanelDivider(vertical: vertical));
+      final group = groups[g];
+      for (var i = 0; i < group.length; i++) {
+        if (i > 0) {
+          children.add(
+            vertical
+                ? const SizedBox(height: _itemGap)
+                : const SizedBox(width: _itemGap),
+          );
+        }
+        children.add(group[i]);
+      }
     }
 
-    return SketchPanel(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-      child: SizedBox(
-        height: 52,
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(mainAxisSize: MainAxisSize.min, children: children),
+    final pinnedDivider = Center(
+      widthFactor: 1,
+      heightFactor: 1,
+      child: PanelDivider(vertical: vertical),
+    );
+    final pinned = Center(widthFactor: 1, heightFactor: 1, child: layersButton);
+    final scroller = Flexible(
+      child: _ScrollHints(
+        axis: axis,
+        child: Flex(
+          direction: axis,
+          mainAxisSize: MainAxisSize.min,
+          children: children,
         ),
       ),
+    );
+    final content = Flex(
+      direction: axis,
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [scroller, pinnedDivider, pinned],
+    );
+
+    return SketchPanel(
+      padding: vertical
+          ? const EdgeInsets.all(4)
+          : const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      child: vertical
+          ? SizedBox(width: 56, child: content)
+          : SizedBox(height: 52, child: content),
     );
   }
 
@@ -156,11 +217,123 @@ class ToolRail extends StatelessWidget {
       controller.shapeKind == null &&
       !controller.fillActive &&
       !controller.selectActive &&
+      !controller.textActive &&
       controller.selectedTool == tool;
 
   String _shortcut(EditorTool tool) {
     final index = tools.indexOf(tool);
     return index < 0 ? '' : '${index + 1}';
+  }
+}
+
+/// Scrolls the rail and shows that there is more of it: a thin scrollbar and
+/// a fading arrow at each edge that still hides buttons.
+class _ScrollHints extends StatefulWidget {
+  const _ScrollHints({required this.axis, required this.child});
+
+  final Axis axis;
+  final Widget child;
+
+  @override
+  State<_ScrollHints> createState() => _ScrollHintsState();
+}
+
+class _ScrollHintsState extends State<_ScrollHints> {
+  final ScrollController _scroll = ScrollController();
+  bool _before = false;
+  bool _after = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  bool _update(ScrollMetrics metrics) {
+    final before = metrics.extentBefore > 0.5;
+    final after = metrics.extentAfter > 0.5;
+    if (before != _before || after != _after) {
+      setState(() {
+        _before = before;
+        _after = after;
+      });
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (notification) => _update(notification.metrics),
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (notification) => _update(notification.metrics),
+        child: Stack(
+          fit: StackFit.passthrough,
+          children: [
+            // One scrollbar only: desktop platforms would add their own.
+            ScrollConfiguration(
+              behavior: ScrollConfiguration.of(context)
+                  .copyWith(scrollbars: false),
+              child: Scrollbar(
+                controller: _scroll,
+                thumbVisibility: true,
+                thickness: 3,
+                radius: const Radius.circular(2),
+                child: SingleChildScrollView(
+                  controller: _scroll,
+                  scrollDirection: widget.axis,
+                  child: widget.child,
+                ),
+              ),
+            ),
+            if (_before) _edge(context, start: true),
+            if (_after) _edge(context, start: false),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _edge(BuildContext context, {required bool start}) {
+    final colors = Theme.of(context).colorScheme;
+    final vertical = widget.axis == Axis.vertical;
+    final outer = vertical
+        ? (start ? Alignment.topCenter : Alignment.bottomCenter)
+        : (start ? Alignment.centerLeft : Alignment.centerRight);
+    return Positioned(
+      left: vertical || start ? 0 : null,
+      right: vertical || !start ? 0 : null,
+      top: !vertical || start ? 0 : null,
+      bottom: !vertical || !start ? 0 : null,
+      width: vertical ? null : 24,
+      height: vertical ? 24 : null,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          key: ValueKey<String>(start ? 'rail-more-start' : 'rail-more-end'),
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: outer,
+              end: -outer,
+              colors: [colors.surface, colors.surface.withValues(alpha: 0)],
+            ),
+          ),
+          child: Align(
+            alignment: outer,
+            child: Icon(
+              vertical
+                  ? (start
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down)
+                  : (start
+                        ? Icons.keyboard_arrow_left
+                        : Icons.keyboard_arrow_right),
+              size: 18,
+              color: colors.primary,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

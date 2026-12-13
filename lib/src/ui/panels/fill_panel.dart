@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../editor/drawing_controller.dart';
 import '../../models/brush.dart';
 import '../../strings.dart';
+import '../widgets/sketch_panel.dart';
 
 /// Options of the bucket fill tool, shown in a bottom sheet.
 class FillPanelBody extends StatelessWidget {
@@ -19,7 +20,7 @@ class FillPanelBody extends StatelessWidget {
         final settings = controller.fillSettings;
         return SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            padding: panelScrollPadding(context),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -47,7 +48,8 @@ class FillPanelBody extends StatelessWidget {
                   ),
                 ),
                 SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
+                  shape: standaloneTileShape(Theme.of(context).colorScheme),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerLow,
                   title: Text(s.fillSampleAll),
                   value: settings.sampleAll,
                   onChanged: (value) => controller.setFillSettings(

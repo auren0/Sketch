@@ -1,5 +1,23 @@
 import 'package:flutter/material.dart';
 
+/// Rounded card-like shape for standalone [ListTile] / [SwitchListTile] /
+/// [CheckboxListTile] controls, consistent with the app's grouped card style.
+RoundedRectangleBorder standaloneTileShape(ColorScheme colors) =>
+    RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+      side: BorderSide(color: colors.outlineVariant.withValues(alpha: 0.45)),
+    );
+
+/// Padding of a tool panel's scrollable content: the first and last items never
+/// touch the edge or sit under the system navigation bar.
+EdgeInsets panelScrollPadding(BuildContext context, {double horizontal = 16}) =>
+    EdgeInsets.fromLTRB(
+      horizontal,
+      12,
+      horizontal,
+      16 + MediaQuery.viewPaddingOf(context).bottom,
+    );
+
 /// The floating panel language shared by the editor and library.
 class SketchPanel extends StatelessWidget {
   const SketchPanel({
@@ -57,8 +75,11 @@ class SketchIconButton extends StatelessWidget {
     this.size = 44,
     this.iconSize = 20,
     this.color,
+    this.label,
   });
 
+  /// Short text under the icon, for buttons that must be recognized at once.
+  final String? label;
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
@@ -80,12 +101,39 @@ class SketchIconButton extends StatelessWidget {
         ? colors.onSecondaryContainer
         : colors.onPrimaryContainer;
 
+    final foreground = !enabled
+        ? colors.onSurface.withValues(alpha: 0.28)
+        : selected
+        ? selectedFg
+        : (color ?? colors.onSurfaceVariant);
+    final text = label;
+    Widget content = Icon(icon, size: iconSize, color: foreground);
+    if (text != null) {
+      content = Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          content,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              text,
+              maxLines: 1,
+              style: Theme.of(context).textTheme.labelSmall
+                  ?.copyWith(fontSize: 10, height: 1.2, color: foreground),
+            ),
+          ),
+        ],
+      );
+    }
+
     return Tooltip(
       message: tooltip,
       child: Semantics(
         button: true,
         selected: selected,
         label: tooltip,
+        excludeSemantics: text != null,
+        onTap: text != null ? onTap : null,
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(14),
@@ -97,22 +145,15 @@ class SketchIconButton extends StatelessWidget {
             decoration: BoxDecoration(
               color: selected ? selectedBg : Colors.transparent,
               borderRadius: BorderRadius.circular(14),
-              border: isPanel && selected
+              border: selected
                   ? Border.all(
-                      color: colors.secondary.withValues(alpha: 0.4),
+                      color: (isPanel ? colors.secondary : colors.primary)
+                          .withValues(alpha: isPanel ? 0.4 : 0.7),
                       width: 1.5,
                     )
                   : null,
             ),
-            child: Icon(
-              icon,
-              size: iconSize,
-              color: !enabled
-                  ? colors.onSurface.withValues(alpha: 0.28)
-                  : selected
-                  ? selectedFg
-                  : (color ?? colors.onSurfaceVariant),
-            ),
+            child: content,
           ),
         ),
       ),

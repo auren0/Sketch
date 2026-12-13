@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -10,12 +11,16 @@ import 'package:pasteboard/pasteboard.dart';
 
 import '../editor/canvas_ops.dart';
 import '../editor/drawing_controller.dart';
+import '../editor/symmetry.dart';
+import '../editor/selection.dart';
 import '../editor/selection_controller.dart';
 import '../editor/shape_geometry.dart';
+import '../editor/snapping.dart';
 import '../export/document_exporter.dart';
 import '../../fluent_icons.dart';
 import '../models/brush.dart';
 import '../models/document.dart';
+import '../models/text_item.dart';
 import '../rendering/document_renderer.dart';
 import '../settings.dart';
 import '../storage/project_store.dart';
@@ -29,11 +34,16 @@ import 'panels/fill_panel.dart';
 import 'panels/selection_bar.dart';
 import 'panels/layers_panel.dart';
 import 'panels/shape_panel.dart';
+import 'panels/symmetry_panel.dart';
 import 'rename_project_dialog.dart';
 import 'selection_overlay.dart';
+import 'snap_guide_overlay.dart';
+import 'symmetry_overlay.dart';
+import 'text_editor_sheet.dart';
 import 'panels/tool_rail.dart';
 import 'panels/zoom_controls.dart';
 import 'settings_page.dart';
+import 'widgets/debug_perf_overlay.dart';
 import 'widgets/sketch_panel.dart';
 
 class DrawingPage extends StatefulWidget {
@@ -127,7 +137,10 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   bool _exiting = false;
   bool _canPop = false;
   bool _showHint = false;
+  int _tourStep = 0;
   bool _isWide = false;
+  bool _debugPerfVisible =
+      kDebugMode && const bool.fromEnvironment('DEBUG_PERF_OVERLAY');
   _EditorPanel? _panel;
   Future<bool>? _saveOperation;
 
@@ -161,6 +174,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final symmetry = AppScope.maybeOf(context)?.symmetry;
+    if (symmetry != null) controller.setSymmetry(symmetry);
+    controller.snap.enabled = AppScope.maybeOf(context)?.snapping ?? true;
     if (!_canvasReady && _routeAnimation == null) {
       final animation = ModalRoute.of(context)?.animation;
       if (animation == null || animation.status == AnimationStatus.completed) {
@@ -216,15 +232,15 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
     _brushSaveTimer?.cancel();
     _paletteSaveTimer?.cancel();
 
-    var hintSeen = false;
-    try {
-      hintSeen = await _editorPreferences.gestureHintSeen();
-    } catch (error) {
-      debugPrint('Could not read gesture hint preference: $error');
-    }
-    if (!mounted) return;
+    await _loadTour();
+  }
+
+  Future<void> _loadTour() async {
+    final seen = await _editorPreferences.tourSeen();
+    if (!mounted || _showHint == !seen) return;
     setState(() {
-      _showHint = !hintSeen;
+      _showHint = !seen;
+      _tourStep = 0;
     });
   }
 
@@ -628,9 +644,75 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
       RasterResult.outdated => s.fillOutdated,
       RasterResult.overBudget => s.imageLimitReached,
       RasterResult.unsupported => s.imageUnsupported,
+      RasterResult.tooLarge => s.imageTooLarge,
     };
     if (result == RasterResult.blocked) _blocked();
     if (message != null) _showMessage(message);
+  }
+
+  bool _editingText = false;
+
+  /// A tap with the text tool: edits the text there or writes a new one.
+  Future<void> _textAt(Offset point) async {
+    if (_editingText) return;
+    final hit = controller.textAt(point);
+    if (hit == null) {
+      if (!controller.canDrawOnActiveLayer) return _blocked();
+      if (!controller.document.bounds.contains(point)) return;
+    }
+    _editingText = true;
+    final result = await showTextEditor(
+      context,
+      controller: controller,
+      item: hit?.item,
+    );
+    _editingText = false;
+    if (result == null || !mounted) return;
+
+    final (:action, :text, :look) = result;
+    var done = true;
+    if (hit == null) {
+      if (text.trim().isNotEmpty) {
+        done = controller.addText(
+          _snapped(TextItem.at(point, text: text, look: look)),
+        );
+      }
+    } else {
+      final (:layerId, :item) = hit;
+      var current = item;
+      if (action == TextEditAction.delete) {
+        done = controller.replaceText(layerId, item, null);
+      } else if (text != item.text || look != item.look) {
+        current = item.edited(text, look);
+        done = controller.replaceText(layerId, item, current);
+      }
+      if (done &&
+          action == TextEditAction.transform &&
+          text.trim().isNotEmpty) {
+        controller.setActiveLayer(layerId);
+        controller.selectSelectionTool();
+        selection.selectItem(layerId, current);
+      }
+    }
+    if (!done) _showMessage(AppStrings.of(context).textChanged);
+  }
+
+  /// A new text near a canvas or object line is aligned to it.
+  TextItem _snapped(TextItem item) {
+    if (!controller.snap.enabled) return item;
+    final snapper = Snapper.forDocument(
+      controller.document,
+      scale: controller.viewport.scale,
+      symmetry: controller.symmetry,
+    );
+    final delta = snapper.box(itemBox(item)).point;
+    if (delta == Offset.zero) return item;
+    return item.placed(
+      center: item.center + delta,
+      scaleX: item.scaleX,
+      scaleY: item.scaleY,
+      rotation: item.rotation,
+    );
   }
 
   void _openShapes() {
@@ -643,6 +725,31 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
         showDragHandle: true,
         isScrollControlled: true,
         builder: (context) => ShapePanelBody(controller: controller),
+      ),
+    );
+  }
+
+  void _setSymmetry(SymmetrySettings value) {
+    controller.setSymmetry(value);
+    unawaited(AppScope.maybeOf(context)?.setSymmetry(value));
+  }
+
+  void _openSymmetry() {
+    controller.axisMoving = false;
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        showDragHandle: true,
+        isScrollControlled: true,
+        builder: (sheetContext) => SymmetryPanelBody(
+          controller: controller,
+          onChanged: _setSymmetry,
+          onMoveAxis: () {
+            Navigator.of(sheetContext).pop();
+            controller.axisMoving = true;
+            _showMessage(AppStrings.of(context).symmetryMoveHint);
+          },
+        ),
       ),
     );
   }
@@ -675,10 +782,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
       useSafeArea: true,
       builder: (context) => _EditorSheet(
         title: s.brushSettings,
-        child: BrushPanelBody(
-          controller: controller,
-          bottomInset: MediaQuery.paddingOf(context).bottom,
-        ),
+        child: BrushPanelBody(controller: controller),
       ),
     );
   }
@@ -744,8 +848,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
 
   void _showGestures() {
     final s = AppStrings.of(context);
-    unawaited(_editorPreferences.markGestureHintSeen());
-    if (mounted && _showHint) setState(() => _showHint = false);
+    if (_showHint) _dismissHint();
     showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
@@ -762,16 +865,18 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   void _dismissHint() {
-    unawaited(_editorPreferences.markGestureHintSeen());
+    unawaited(_editorPreferences.setTourSeen(true));
     setState(() => _showHint = false);
   }
 
-  void _openSettings() {
+  Future<void> _openSettings() async {
     final settings = AppScope.maybeOf(context);
     if (settings == null) return;
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => SettingsPage(settings: settings)),
     );
+    // "Show tips again" may have been pressed there.
+    if (mounted) await _loadTour();
   }
 
   Future<bool?> _askExportOptions({required bool jpeg}) {
@@ -1002,6 +1107,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
       const SingleActivator(LogicalKeyboardKey.digit6): tool(EditorTool.pixel),
       const SingleActivator(LogicalKeyboardKey.keyE): tool(EditorTool.eraser),
       const SingleActivator(LogicalKeyboardKey.keyG): controller.selectFill,
+      const SingleActivator(LogicalKeyboardKey.keyT): controller.selectText,
       const SingleActivator(LogicalKeyboardKey.keyV, control: true): _paste,
       const SingleActivator(LogicalKeyboardKey.keyV, meta: true): _paste,
       const SingleActivator(LogicalKeyboardKey.keyI): tool(
@@ -1025,7 +1131,25 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
           controller.fitToView,
       const SingleActivator(LogicalKeyboardKey.digit1, meta: true):
           controller.resetZoom,
+      if (kDebugMode) ...{
+        const SingleActivator(LogicalKeyboardKey.f9): _toggleDebugPerf,
+        const SingleActivator(
+          LogicalKeyboardKey.keyD,
+          control: true,
+          shift: true,
+        ): _toggleDebugPerf,
+        const SingleActivator(
+          LogicalKeyboardKey.keyD,
+          meta: true,
+          shift: true,
+        ): _toggleDebugPerf,
+      },
     };
+  }
+
+  void _toggleDebugPerf() {
+    if (!kDebugMode) return;
+    setState(() => _debugPerfVisible = !_debugPerfVisible);
   }
 
   @override
@@ -1121,7 +1245,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                           isDark: theme.brightness == Brightness.dark,
                           onBlocked: _blocked,
                           onFill: _fillAt,
+                          onText: (point) => unawaited(_textAt(point)),
                           onEyedropperEmpty: _eyedropperEmpty,
+                          onAxisMoved: _setSymmetry,
                         ),
                       ),
                     topControls,
@@ -1170,7 +1296,8 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                         bottom: margin,
                         child: SafeArea(
                           top: false,
-                          child: SingleChildScrollView(
+                          child: Align(
+                            alignment: Alignment.topLeft,
                             child: ToolRail(
                               controller: controller,
                               axis: Axis.vertical,
@@ -1179,6 +1306,8 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                               onLayers: _toggleLayersPanel,
                               onShapes: _openShapes,
                               onFill: _openFill,
+                              onText: controller.selectText,
+                              onSymmetry: _openSymmetry,
                               brushSettingsOpen: _panel == _EditorPanel.brush,
                               layersOpen: _panel == _EditorPanel.layers,
                             ),
@@ -1220,6 +1349,8 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                                 onLayers: _toggleLayersPanel,
                                 onShapes: _openShapes,
                                 onFill: _openFill,
+                                onText: controller.selectText,
+                                onSymmetry: _openSymmetry,
                               ),
                             ],
                           ),
@@ -1279,11 +1410,55 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                         right: wide ? null : margin,
                         bottom: wide ? margin : margin + 118,
                         width: wide ? 330 : null,
-                        child: _HintCard(
-                          text: s.gestureHintBody,
-                          dismiss: s.dismiss,
-                          title: s.gestureHintTitle,
-                          onDismiss: _dismissHint,
+                        child: _TourCard(
+                          steps: s.tourSteps,
+                          step: _tourStep,
+                          strings: s,
+                          onNext: () {
+                            if (_tourStep + 1 < s.tourSteps.length) {
+                              setState(() => _tourStep++);
+                            } else {
+                              _dismissHint();
+                            }
+                          },
+                          onSkip: _dismissHint,
+                        ),
+                      ),
+                    if (kDebugMode && _debugPerfVisible)
+                      DebugPerfOverlay(
+                        controller: controller,
+                        onClose: _toggleDebugPerf,
+                      ),
+                    if (kDebugMode && !_debugPerfVisible)
+                      SafeArea(
+                        child: Align(
+                          alignment: Alignment.bottomLeft,
+                          child: Padding(
+                            padding: const EdgeInsets.only(left: 12, bottom: 12),
+                            child: GestureDetector(
+                              onTap: _toggleDebugPerf,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.55),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'PERF',
+                                  style: TextStyle(
+                                    color: Color(0xFF64D2FF),
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    fontFamily: 'monospace',
+                                    decoration: TextDecoration.none,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
                   ],
@@ -1772,47 +1947,62 @@ class _EditorSheet extends StatelessWidget {
   }
 }
 
-class _HintCard extends StatelessWidget {
-  const _HintCard({
-    required this.title,
-    required this.text,
-    required this.dismiss,
-    required this.onDismiss,
+/// A step of the first-run tour. It never blocks the canvas.
+class _TourCard extends StatelessWidget {
+  const _TourCard({
+    required this.steps,
+    required this.step,
+    required this.strings,
+    required this.onNext,
+    required this.onSkip,
   });
 
-  final String title;
-  final String text;
-  final String dismiss;
-  final VoidCallback onDismiss;
+  final List<(String, String)> steps;
+  final int step;
+  final AppStrings strings;
+  final VoidCallback onNext;
+  final VoidCallback onSkip;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final (title, body) = steps[step];
+    final last = step == steps.length - 1;
     return SketchPanel(
-      padding: const EdgeInsets.fromLTRB(16, 12, 10, 12),
-      child: Row(
+      padding: const EdgeInsets.fromLTRB(16, 12, 10, 6),
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            FluentIcons.hand_draw_24_regular,
-            color: theme.colorScheme.primary,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(title, style: theme.textTheme.titleSmall),
-                const SizedBox(height: 4),
-                Text(text, style: theme.textTheme.bodySmall),
-                const SizedBox(height: 6),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: TextButton(onPressed: onDismiss, child: Text(dismiss)),
+          Text(title, style: theme.textTheme.titleSmall),
+          const SizedBox(height: 4),
+          Text(body, style: theme.textTheme.bodySmall),
+          Row(
+            children: [
+              Text(
+                '${step + 1}/${steps.length}',
+                style: theme.textTheme.labelSmall,
+              ),
+              const SizedBox(width: 8),
+              // Long translations wrap instead of overflowing a narrow card.
+              Expanded(
+                child: OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  children: [
+                    if (!last)
+                      TextButton(
+                        onPressed: onSkip,
+                        child: Text(strings.tourSkip),
+                      ),
+                    TextButton(
+                      onPressed: onNext,
+                      child: Text(last ? strings.dismiss : strings.tourNext),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ],
       ),
@@ -1958,14 +2148,17 @@ class _ExportOptionsDialogState extends State<_ExportOptionsDialog> {
         children: [
           Text(widget.jpeg ? s.exportJpeg : s.exportPng),
           const SizedBox(height: 10),
-          if (!widget.jpeg)
+          if (!widget.jpeg) ...[
             CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
+              shape: standaloneTileShape(Theme.of(context).colorScheme),
+              tileColor: Theme.of(context).colorScheme.surfaceContainerLow,
               value: _includeBackground,
               onChanged: (value) =>
                   setState(() => _includeBackground = value ?? false),
               title: Text(s.includeBackground),
             ),
+            const SizedBox(height: 10),
+          ],
           Text(
             widget.jpeg ? s.jpegBackgroundHint : s.pngTransparencyHint,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -2000,15 +2193,19 @@ class _CanvasSurface extends StatefulWidget {
     required this.isDark,
     required this.onBlocked,
     required this.onFill,
+    required this.onText,
     required this.onEyedropperEmpty,
+    required this.onAxisMoved,
   });
 
+  final ValueChanged<SymmetrySettings> onAxisMoved;
   final DrawingController controller;
   final SelectionGesture selection;
   final CropController crop;
   final bool isDark;
   final VoidCallback onBlocked;
   final ValueChanged<Offset> onFill;
+  final ValueChanged<Offset> onText;
   final VoidCallback onEyedropperEmpty;
 
   @override
@@ -2030,8 +2227,15 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
   CanvasDrag? _drag;
 
   /// The overlay that takes drags instead of the brush, if any.
+  late final SymmetryAxisDrag _axisDrag = SymmetryAxisDrag(
+    controller,
+    onDone: (value) => widget.onAxisMoved(value),
+  );
+
   CanvasDrag? get _overlay => widget.crop.active
       ? widget.crop
+      : controller.axisMoving
+      ? _axisDrag
       : controller.selectActive
       ? widget.selection
       : null;
@@ -2040,6 +2244,11 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
   bool _drawIsTouch = false;
   bool _navigation = false;
   Offset _navCenter = Offset.zero;
+
+  /// When a stylus last touched or hovered over the canvas. A palm often lands
+  /// right after the pen lifts, so touches are ignored for a moment.
+  Duration? _stylusSeenAt;
+  static const Duration _palmGrace = Duration(milliseconds: 300);
   double _navAngle = 0;
   int? _rotatePointer;
   Offset _rotateLast = Offset.zero;
@@ -2090,6 +2299,8 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
     _stationarySprayTimer = null;
   }
 
+  static const int _domEraserButton = 0x20;
+
   static bool _isStylus(PointerDeviceKind kind) =>
       kind == PointerDeviceKind.stylus ||
       kind == PointerDeviceKind.invertedStylus;
@@ -2105,7 +2316,19 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
 
   static double _tilt(PointerEvent event) {
     if (!_isStylus(event.kind)) return 0;
-    return event.tilt.clamp(0.0, math.pi / 2).toDouble();
+    // Browsers report tilt towards the left or the top as negative.
+    return event.tilt.abs().clamp(0.0, math.pi / 2).toDouble();
+  }
+
+  /// Forgets touches already down: they are the hand holding the stylus.
+  void _dropTouches() {
+    if (_panPointer != null && _touchIds.contains(_panPointer)) {
+      _panPointer = null;
+    }
+    _touchPositions.clear();
+    _touchIds.clear();
+    _navigation = false;
+    _suppressTouchDraw = false;
   }
 
   void _onPointerDown(PointerDownEvent event) {
@@ -2113,6 +2336,11 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
     final kind = event.kind;
 
     if (kind == PointerDeviceKind.trackpad) return;
+    if (_isStylus(kind)) {
+      _stylusSeenAt = event.timeStamp;
+      _dropTouches();
+    }
+    controller.snap.touch = kind == PointerDeviceKind.touch;
 
     if (kind == PointerDeviceKind.touch) {
       // Palm rejection: while a stylus (or mouse) is drawing, touch input is
@@ -2121,15 +2349,22 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
           (_selectPointer != null && !_selectIsTouch)) {
         return;
       }
+      final seen = _stylusSeenAt;
+      if (seen != null && event.timeStamp - seen < _palmGrace) return;
       _touchPositions[event.pointer] = event.localPosition;
       _touchIds.add(event.pointer);
       if (_touchIds.length >= 2) {
         _startNavigation();
         return;
       }
+      if (_suppressTouchDraw) return;
       // Selecting does not depend on finger drawing being on.
-      if (_suppressTouchDraw ||
-          (!controller.fingerDrawing && _overlay == null)) {
+      if (!controller.fingerDrawing &&
+          _overlay == null &&
+          !controller.textActive) {
+        // Only the stylus draws; one finger moves the view.
+        _panPointer = event.pointer;
+        _panLast = event.localPosition;
         return;
       }
     }
@@ -2167,13 +2402,15 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       return;
     }
 
-    if (!controller.canDrawOnActiveLayer) {
+    // A text can be edited on another layer than the active one.
+    if (!controller.canDrawOnActiveLayer && !controller.textActive) {
       widget.onBlocked();
       return;
     }
 
-    // A fill happens on release, so a pinch can still take over the touch.
-    if (controller.fillActive && kind != PointerDeviceKind.invertedStylus) {
+    // Fill and text happen on release, so a pinch can still take over.
+    if ((controller.fillActive || controller.textActive) &&
+        kind != PointerDeviceKind.invertedStylus) {
       if (_drawPointer == null) {
         _fillPointer = event.pointer;
         _fillStart = event.localPosition;
@@ -2204,7 +2441,10 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       documentPoint,
       pressure: _lastDrawPressure,
       tilt: _lastDrawTilt,
-      toolOverride: kind == PointerDeviceKind.invertedStylus
+      // Browsers report the eraser end of a pen as a button, not a kind.
+      toolOverride:
+          kind == PointerDeviceKind.invertedStylus ||
+              (_isStylus(kind) && (event.buttons & _domEraserButton) != 0)
           ? EditorTool.eraser
           : null,
     );
@@ -2220,7 +2460,10 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
   void _onPointerMove(PointerMoveEvent event) {
     final kind = event.kind;
 
+    if (_isStylus(kind)) _stylusSeenAt = event.timeStamp;
     if (kind == PointerDeviceKind.touch) {
+      // A rejected palm must not take part in gestures.
+      if (!_touchIds.contains(event.pointer)) return;
       _touchPositions[event.pointer] = event.localPosition;
       if (_navigation) {
         _updateNavigation();
@@ -2262,6 +2505,7 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       controller.extendStroke(
         docPoint,
         constrain: HardwareKeyboard.instance.isShiftPressed,
+        snapping: !HardwareKeyboard.instance.isAltPressed,
         pressure: _lastDrawPressure,
         tilt: _lastDrawTilt,
       );
@@ -2276,6 +2520,7 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
   void _onPointerUp(PointerUpEvent event) {
     _stopStationarySpray();
     final kind = event.kind;
+    if (_isStylus(kind)) _stylusSeenAt = event.timeStamp;
 
     if (kind == PointerDeviceKind.touch) {
       _touchPositions.remove(event.pointer);
@@ -2305,7 +2550,9 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
     if (event.pointer == _fillPointer) {
       _fillPointer = null;
       if ((event.localPosition - _fillStart).distance <= kTouchSlop) {
-        widget.onFill(controller.viewport.toDocument(event.localPosition));
+        (controller.textActive ? widget.onText : widget.onFill)(
+          controller.viewport.toDocument(event.localPosition),
+        );
       }
       return;
     }
@@ -2313,9 +2560,11 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
     if (event.pointer == _drawPointer) {
       controller.endStroke(
         documentPoint: controller.viewport.toDocument(event.localPosition),
-        pressure: _pressure(event),
-        tilt: _tilt(event),
+        // A lifted pointer reports no pressure; it would thin the last sample.
+        pressure: _lastDrawPressure,
+        tilt: _lastDrawTilt,
         constrain: HardwareKeyboard.instance.isShiftPressed,
+        snapping: !HardwareKeyboard.instance.isAltPressed,
       );
       _drawPointer = null;
       _drawKind = null;
@@ -2378,6 +2627,7 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
       _drawKind = null;
       controller.cancelStroke();
     }
+    _panPointer = null;
     _suppressTouchDraw = true;
     _navigation = true;
     _recalculateNavigation();
@@ -2464,6 +2714,7 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
         onPointerUp: _onPointerUp,
         onPointerCancel: _onPointerCancel,
         onPointerHover: (event) {
+          if (_isStylus(event.kind)) _stylusSeenAt = event.timeStamp;
           if (event.kind != PointerDeviceKind.touch) {
             _hover.value = event.localPosition;
           }
@@ -2510,9 +2761,31 @@ class _CanvasSurfaceState extends State<_CanvasSurface> {
             IgnorePointer(
               child: RepaintBoundary(
                 child: CustomPaint(
+                  painter: SymmetryGuidePainter(
+                    controller: controller,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
                   painter: SelectionPainter(
                     gesture: widget.selection,
                     color: Theme.of(context).colorScheme.primary,
+                  ),
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+            IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: SnapGuidePainter(
+                    controller: controller,
+                    color: Theme.of(context).colorScheme.tertiary,
                   ),
                   child: const SizedBox.expand(),
                 ),
@@ -2605,6 +2878,7 @@ class _DocumentPainter extends CustomPainter {
     }
 
     final group = DocumentRenderer.isolatesLayers(document);
+    if (kDebugMode) controller.debugBeginFrame();
     if (group) canvas.saveLayer(docRect, Paint());
     for (final layer in document.layers) {
       if (!selection.paintLayer(canvas, layer)) {
@@ -2682,6 +2956,7 @@ class _CursorPainter extends CustomPainter {
     }
     if (controller.shapeKind != null ||
         controller.fillActive ||
+        controller.textActive ||
         controller.selectActive) {
       _paintEyedropper(canvas, position); // Plain crosshair.
       return;

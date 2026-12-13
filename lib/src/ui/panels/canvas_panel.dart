@@ -27,6 +27,7 @@ Future<CanvasAction?> showCanvasSheet(BuildContext context) {
     isScrollControlled: true,
     builder: (context) => SafeArea(
       child: SingleChildScrollView(
+        padding: panelScrollPadding(context, horizontal: 0),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -175,9 +176,11 @@ class _CanvasSizeDialogState extends State<CanvasSizeDialog> {
                     ),
                   ),
                 ),
-              if (widget.scale)
+              if (widget.scale) ...[
+                const SizedBox(height: 12),
                 CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
+                  shape: standaloneTileShape(Theme.of(context).colorScheme),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerLow,
                   title: Text(s.keepProportions),
                   value: _lock || !_free,
                   onChanged: _free
@@ -186,8 +189,8 @@ class _CanvasSizeDialogState extends State<CanvasSizeDialog> {
                           _changed(_width.text, isWidth: true);
                         }
                       : null,
-                )
-              else ...[
+                ),
+              ] else ...[
                 const SizedBox(height: 12),
                 Text(s.anchor),
                 for (final y in const [-1, 0, 1])

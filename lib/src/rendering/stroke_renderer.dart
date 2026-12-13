@@ -4,6 +4,7 @@ import 'dart:ui';
 import '../models/brush.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
+import '../models/text_item.dart';
 import 'raster_images.dart';
 
 /// Renders every brush engine from self-describing stroke data.
@@ -38,21 +39,37 @@ abstract final class StrokeRenderer {
         Paint()..blendMode = BlendMode.srcATop,
       );
     }
-    _paint(
-      canvas,
-      tool: stroke.tool,
-      color: stroke.color,
-      size: stroke.size,
-      opacity: stroke.opacity,
-      hardness: stroke.hardness,
-      spacing: stroke.spacing,
-      pressureEnabled: stroke.pressureEnabled,
-      tiltEnabled: stroke.tiltEnabled,
-      seed: stroke.seed,
-      points: stroke.points,
-      previewScale: previewScale,
-    );
+    if (stroke is TextItem) {
+      _paintText(canvas, stroke);
+    } else {
+      _paint(
+        canvas,
+        tool: stroke.tool,
+        color: stroke.color,
+        size: stroke.size,
+        opacity: stroke.opacity,
+        hardness: stroke.hardness,
+        spacing: stroke.spacing,
+        pressureEnabled: stroke.pressureEnabled,
+        tiltEnabled: stroke.tiltEnabled,
+        seed: stroke.seed,
+        points: stroke.points,
+        previewScale: previewScale,
+      );
+    }
     if (stroke.atop) canvas.restore();
+  }
+
+  /// Glyphs are drawn through the item transform, so they stay vector sharp.
+  static void _paintText(Canvas canvas, TextItem item) {
+    final size = item.boxSize;
+    canvas.save();
+    canvas.translate(item.center.dx, item.center.dy);
+    canvas.rotate(item.rotation);
+    canvas.scale(item.scaleX, item.scaleY);
+    if (item.look.fakeItalic) canvas.skew(-0.2, 0);
+    item.painter.paint(canvas, Offset(-size.width / 2, -size.height / 2));
+    canvas.restore();
   }
 
   static void _paintRaster(

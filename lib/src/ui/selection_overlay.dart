@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import '../editor/canvas_viewport.dart';
 import '../editor/selection.dart';
 import '../editor/selection_controller.dart';
+import '../editor/snapping.dart';
+import '../models/boxed_item.dart';
 
 /// Radius around a handle that grabs it, sized for fingers.
 const double _handleReach = 24;
@@ -72,6 +74,7 @@ class SelectionGesture extends ChangeNotifier implements CanvasDrag {
   Offset _from = Offset.zero;
   SelectionMode _mode = SelectionMode.replace;
   bool _moved = false;
+  Snapper? _snapper;
 
   bool get _shift => HardwareKeyboard.instance.isShiftPressed;
 
@@ -105,6 +108,15 @@ class SelectionGesture extends ChangeNotifier implements CanvasDrag {
     _handle = held != null && handle == SelectionHandle.move ? null : handle;
     _startTransform = selection.transform;
     _from = _viewport.toDocument(screen);
+    final editor = selection.editor;
+    _snapper = _handle != null && editor.snap.enabled
+        ? Snapper.forDocument(
+            editor.document,
+            scale: _viewport.scale,
+            symmetry: editor.symmetry,
+            exclude: Set.identity()..addAll(selection.selectedItems),
+          )
+        : null;
   }
 
   SelectionHandle? _handleAt(Offset screen) {
@@ -144,20 +156,36 @@ class SelectionGesture extends ChangeNotifier implements CanvasDrag {
     _moved = true;
     final handle = _handle;
     if (handle != null) {
-      selection.setTransform(
-        dragTransform(
-          box: selection.box,
-          start: _startTransform,
-          handle: handle,
-          from: _from,
-          to: _viewport.toDocument(screen),
-          // Shift inverts the toggle.
-          proportional:
-              selection.requiresProportional ||
-              selection.proportional != _shift,
-          snap: _shift,
-        ),
+      var transform = dragTransform(
+        box: selection.box,
+        start: _startTransform,
+        handle: handle,
+        from: _from,
+        to: _viewport.toDocument(screen),
+        // Shift inverts the toggle.
+        proportional:
+            selection.requiresProportional || selection.proportional != _shift,
+        snap: _shift,
       );
+      final snapper = _snapper;
+      var guides = const <SnapGuide>[];
+      // Shift already rotates in exact steps.
+      if (snapper != null &&
+          !HardwareKeyboard.instance.isAltPressed &&
+          !(_shift && handle == SelectionHandle.rotate)) {
+        final items = selection.selectedItems.take(2).toList();
+        final only = items.length == 1 ? items.first : null;
+        final snapped = snapper.transform(
+          transform,
+          handle: handle,
+          box: selection.box,
+          single: only is BoxedItem ? only : null,
+        );
+        transform = snapped.transform;
+        guides = snapped.guides;
+      }
+      selection.editor.snap.show(guides);
+      selection.setTransform(transform);
       return;
     }
     if ((screen - _trail.last).distance >= 3) _trail.add(screen);
@@ -195,6 +223,8 @@ class SelectionGesture extends ChangeNotifier implements CanvasDrag {
     _trail.clear();
     _handle = null;
     _moved = false;
+    _snapper = null;
+    selection.editor.snap.clear();
     notifyListeners();
   }
 }

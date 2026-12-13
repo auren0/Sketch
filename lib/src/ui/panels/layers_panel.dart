@@ -95,7 +95,10 @@ class LayersPanelBody extends StatelessWidget {
               Expanded(
                 child: ReorderableListView.builder(
                   buildDefaultDragHandles: false,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 8,
+                  ),
                   itemCount: display.length,
                   onReorderItem: controller.reorderLayersFromDisplay,
                   itemBuilder: (context, index) {
@@ -117,6 +120,7 @@ class LayersPanelBody extends StatelessWidget {
                     maxHeight: constraints.maxHeight * 0.45,
                   ),
                   child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Column(
                       children: [
                         _OpacityControl(controller: controller, layer: active),

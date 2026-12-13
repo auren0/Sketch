@@ -1,9 +1,13 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../editor/drawing_controller.dart';
 import '../../editor/shape_geometry.dart';
+import '../../settings.dart';
 import '../../strings.dart';
 import '../color_picker_dialog.dart';
+import '../widgets/sketch_panel.dart';
 
 /// Options of the shapes tool, shown in a bottom sheet.
 class ShapePanelBody extends StatelessWidget {
@@ -45,7 +49,7 @@ class ShapePanelBody extends StatelessWidget {
 
         return SafeArea(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            padding: panelScrollPadding(context),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -75,7 +79,8 @@ class ShapePanelBody extends StatelessWidget {
                   ),
                 ),
                 SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
+                  shape: standaloneTileShape(Theme.of(context).colorScheme),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerLow,
                   title: Text(s.shapeFill),
                   value: settings.fill,
                   onChanged: kind == ShapeKind.line
@@ -84,9 +89,13 @@ class ShapePanelBody extends StatelessWidget {
                           settings.copyWith(fill: value),
                         ),
                 ),
-                if (settings.fill && kind != ShapeKind.line)
+                if (settings.fill && kind != ShapeKind.line) ...[
+                  const SizedBox(height: 8),
                   ListTile(
-                    contentPadding: EdgeInsets.zero,
+                    shape: standaloneTileShape(Theme.of(context).colorScheme),
+                    tileColor: Theme.of(context)
+                        .colorScheme
+                        .surfaceContainerLow,
                     leading: CircleAvatar(
                       radius: 14,
                       backgroundColor:
@@ -107,11 +116,25 @@ class ShapePanelBody extends StatelessWidget {
                             ),
                           ),
                   ),
+                ],
+                const SizedBox(height: 8),
                 SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
+                  shape: standaloneTileShape(Theme.of(context).colorScheme),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerLow,
                   title: Text(s.constrainShape),
                   value: controller.shapeConstrain,
                   onChanged: controller.setShapeConstrain,
+                ),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  shape: standaloneTileShape(Theme.of(context).colorScheme),
+                  tileColor: Theme.of(context).colorScheme.surfaceContainerLow,
+                  title: Text(s.snapping),
+                  value: controller.snap.enabled,
+                  onChanged: (value) {
+                    controller.setSnapping(value);
+                    unawaited(AppScope.maybeOf(context)?.setSnapping(value));
+                  },
                 ),
               ],
             ),

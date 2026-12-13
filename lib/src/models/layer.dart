@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'ids.dart';
 import 'raster.dart';
 import 'stroke.dart';
+import 'text_item.dart';
 
 /// How a layer is combined with what is below it.
 enum LayerBlendMode {
@@ -123,11 +124,11 @@ class SketchLayer {
         if (raw is Map) {
           try {
             final entry = Map<String, dynamic>.from(raw);
-            strokes.add(
-              entry['type'] == RasterItem.type
-                  ? RasterItem.fromJson(entry, resolveAsset)
-                  : Stroke.fromJson(entry),
-            );
+            strokes.add(switch (entry['type']) {
+              RasterItem.type => RasterItem.fromJson(entry, resolveAsset),
+              TextItem.type => TextItem.fromJson(entry),
+              _ => Stroke.fromJson(entry),
+            });
           } catch (error) {
             debugPrint(
               'Skipping corrupt stroke in layer ${json['id']}: $error',

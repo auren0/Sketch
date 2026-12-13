@@ -13,14 +13,9 @@ import '../tool_icons.dart';
 import '../widgets/sketch_panel.dart';
 
 class BrushPanelBody extends StatelessWidget {
-  const BrushPanelBody({
-    super.key,
-    required this.controller,
-    this.bottomInset = 0,
-  });
+  const BrushPanelBody({super.key, required this.controller});
 
   final DrawingController controller;
-  final double bottomInset;
 
   @override
   Widget build(BuildContext context) {
@@ -33,7 +28,7 @@ class BrushPanelBody extends StatelessWidget {
         final isPixel = brush.tool == EditorTool.pixel;
 
         return SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(16, 8, 16, 16 + bottomInset),
+          padding: panelScrollPadding(context),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -128,13 +123,14 @@ class BrushPanelBody extends StatelessWidget {
                 max: 1.5,
                 onChanged: controller.setBrushSpacing,
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: 6),
               SwitchListTile(
+                shape: standaloneTileShape(theme.colorScheme),
+                tileColor: theme.colorScheme.surfaceContainerLow,
                 value: brush.pressureEnabled,
                 onChanged: brush.tool.supportsPressure
                     ? controller.setPressureEnabled
                     : null,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 title: Text(s.pressure, style: theme.textTheme.bodyLarge),
                 subtitle: Text(
                   s.pressureHint,
@@ -143,12 +139,14 @@ class BrushPanelBody extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(height: 8),
               SwitchListTile(
+                shape: standaloneTileShape(theme.colorScheme),
+                tileColor: theme.colorScheme.surfaceContainerLow,
                 value: brush.tiltEnabled,
                 onChanged: brush.tool.supportsTilt
                     ? controller.setTiltEnabled
                     : null,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
                 title: Text(s.tilt, style: theme.textTheme.bodyLarge),
                 subtitle: Text(
                   s.tiltHint,
@@ -157,6 +155,7 @@ class BrushPanelBody extends StatelessWidget {
                   ),
                 ),
               ),
+              const SizedBox(height: 10),
               Row(
                 children: [
                   Expanded(

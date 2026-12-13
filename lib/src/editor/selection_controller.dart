@@ -2,11 +2,13 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 
+import '../models/boxed_item.dart';
 import '../models/document.dart';
 import '../models/ids.dart';
 import '../models/layer.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
+import '../models/text_item.dart';
 import '../rendering/document_renderer.dart';
 import '../rendering/stroke_renderer.dart';
 import 'drawing_controller.dart';
@@ -168,6 +170,14 @@ class SelectionController extends ChangeNotifier {
     _combine(const {}, mode ?? _mode);
   }
 
+  /// Selects exactly [item] of the layer [layerId].
+  void selectItem(String layerId, Stroke item) {
+    apply();
+    _combine({
+      layerId: {item},
+    }, SelectionMode.replace);
+  }
+
   void selectAll() {
     apply();
     _combine({
@@ -246,7 +256,7 @@ class SelectionController extends ChangeNotifier {
     if (cached != null) return cached;
     final path = ui.Path();
     for (final item in selectedItems) {
-      if (item is RasterItem) {
+      if (item is BoxedItem) {
         path.addPolygon(rasterCorners(item), true);
       } else if (item.points.length == 1) {
         path.addOval(
@@ -378,6 +388,8 @@ class SelectionController extends ChangeNotifier {
     }
     final rasterize =
         flat &&
+        // A scaled bitmap would blur the glyphs.
+        !run.items.any((i) => i is TextItem) &&
         points >= _rasterPreviewPoints &&
         area.width * area.height <= _maxPreviewPixels;
     if (rasterize) {

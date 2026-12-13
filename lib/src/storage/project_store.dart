@@ -10,6 +10,9 @@ import '../models/brush.dart';
 import '../models/color_palette.dart';
 import '../models/document.dart';
 import '../models/raster.dart';
+import 'web_blob_store.dart';
+import 'web_blob_store_stub.dart'
+    if (dart.library.js_interop) 'web_blob_store_web.dart';
 
 String _encodeProjectJson(Map<String, dynamic> jsonMap) => jsonEncode(jsonMap);
 
@@ -32,12 +35,15 @@ final RegExp _assetReference = RegExp(r'"asset":"([0-9a-f]{64})"');
 /// I/O bottlenecks and Task Manager disk spikes caused by rewriting the entire
 /// library into `SharedPreferences` on every save.
 ///
-/// On Web (or headless test environments), storage uses `SharedPreferences` with
-/// per-project keys.
+/// On Web, projects are kept in IndexedDB (localStorage holds only about 5 MB);
+/// copies still in `SharedPreferences` are moved there as they are read.
+/// Headless test environments use `SharedPreferences` with per-project keys.
 ///
 /// Projects with images, blend modes or alpha lock are format v4 and live in `<id>.sketch4`, which older
 /// builds do not list (they would treat the file as damaged); the images are in
-/// `<id>.assets/`, one file per SHA-256, each written once.
+/// `<id>.assets/`, one file per SHA-256, each written once. Projects with text
+/// are format v5 and live in `<id>.sketch5` in the same way. The last v3/v4
+/// file is kept aside as `.v3backup` / `.v4backup`.
 ///
 /// Existing projects in the legacy `liniya_projects_v1` SharedPreferences store are
 /// automatically migrated on first load, verified, and safely backed up without
@@ -45,6 +51,11 @@ final RegExp _assetReference = RegExp(r'"asset":"([0-9a-f]{64})"');
 class ProjectStore {
   ProjectStore({Directory? directory})
     : _backend = _createBackend(directory: directory);
+
+  /// The browser backend over [blobs], for tests.
+  @visibleForTesting
+  ProjectStore.web(Future<WebBlobStore?> blobs)
+    : _backend = _WebProjectStorage(blobs: blobs);
 
   /// Preserved for backward compatibility and legacy migration.
   static const String projectsKey = 'liniya_projects_v1';
@@ -270,7 +281,7 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
 
   static String? _projectIdOf(String path) {
     final name = path.substring(path.lastIndexOf(RegExp(r'[/\\]')) + 1);
-    for (final suffix in const ['.sketch', '.sketch4']) {
+    for (final suffix in const ['.sketch', '.sketch4', '.sketch5']) {
       if (name.endsWith(suffix)) {
         return name.substring(0, name.length - suffix.length);
       }
@@ -278,7 +289,8 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
     return null;
   }
 
-  /// Reads `<id>.sketch4` and `<id>.sketch`; if both exist the newer wins.
+  /// Reads `<id>.sketch5`, `.sketch4` and `.sketch`; if several exist the
+  /// newest wins.
   Future<SketchDocument?> _loadNewest(
     Directory dir,
     String id, {
@@ -288,7 +300,7 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
   }) async {
     SketchDocument? best;
     String? bestJson;
-    for (final suffix in const ['sketch4', 'sketch']) {
+    for (final suffix in const ['sketch5', 'sketch4', 'sketch']) {
       final file = File('${dir.path}/$id.$suffix');
       if (!await file.exists()) continue;
 
@@ -377,7 +389,13 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
     if (!await folder.exists()) return;
 
     final used = {...open.rasterAssets.keys};
-    for (final name in ['sketch4', 'sketch4.bak']) {
+    for (final name in [
+      'sketch5',
+      'sketch5.bak',
+      'sketch4',
+      'sketch4.bak',
+      'sketch4.v4backup',
+    ]) {
       final file = File('${dir.path}/${open.id}.$name');
       if (!await file.exists()) continue;
       final text = await file.readAsString();
@@ -490,9 +508,13 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
       return;
     }
 
-    final protected = project.needsProtectedFormat;
+    final version = project.formatVersion;
     if (project.hasRaster) await _writeAssets(dir, project);
-    final suffix = protected ? 'sketch4' : 'sketch';
+    final suffix = switch (version) {
+      kProjectFormatVersion => 'sketch5',
+      kImageFormatVersion => 'sketch4',
+      _ => 'sketch',
+    };
     final file = File('${dir.path}/${project.id}.$suffix');
     final tmpFile = File('${file.path}.tmp');
     final bakFile = File('${file.path}.bak');
@@ -513,20 +535,30 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
     await tmpFile.rename(file.path);
     _lastSavedJsonById[project.id] = encoded;
 
-    // Only one of the two formats may stay readable.
+    // Only one format may stay readable.
     final base = '${dir.path}/${project.id}';
-    if (protected) {
-      // Keep the last vector-only version aside instead of deleting it.
-      final vector = File('$base.sketch');
-      if (await vector.exists()) {
-        await _deleteIfExists(File('$base.sketch.v3backup'));
-        await vector.rename('$base.sketch.v3backup');
-      }
+    // Older versions are kept aside instead of deleted.
+    if (version > kVectorFormatVersion) {
+      await _setAside(File('$base.sketch'), '$base.sketch.v3backup');
       await _deleteIfExists(File('$base.sketch.bak'));
-    } else {
-      await _deleteIfExists(File('$base.sketch4'));
+    }
+    if (version > kImageFormatVersion) {
+      await _setAside(File('$base.sketch4'), '$base.sketch4.v4backup');
       await _deleteIfExists(File('$base.sketch4.bak'));
     }
+    for (final newer in [
+      if (version < kImageFormatVersion) 'sketch4',
+      if (version < kProjectFormatVersion) 'sketch5',
+    ]) {
+      await _deleteIfExists(File('$base.$newer'));
+      await _deleteIfExists(File('$base.$newer.bak'));
+    }
+  }
+
+  static Future<void> _setAside(File file, String backup) async {
+    if (!await file.exists()) return;
+    await _deleteIfExists(File(backup));
+    await file.rename(backup);
   }
 
   static Future<void> _deleteIfExists(File file) async {
@@ -571,6 +603,10 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
       'sketch4',
       'sketch4.tmp',
       'sketch4.bak',
+      'sketch4.v4backup',
+      'sketch5',
+      'sketch5.tmp',
+      'sketch5.bak',
     ]) {
       try {
         await _deleteIfExists(File('${dir.path}/$id.$suffix'));
@@ -585,8 +621,17 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
   }
 }
 
-/// Web-compatible storage using SharedPreferences with per-project keys.
+/// Browser storage: one entry per project in IndexedDB, or in SharedPreferences
+/// where IndexedDB is unavailable. The index is small and stays in preferences.
 class _WebProjectStorage implements _ProjectStorageBackend {
+  _WebProjectStorage({Future<WebBlobStore?>? blobs}) : _given = blobs;
+
+  final Future<WebBlobStore?>? _given;
+  static Future<WebBlobStore?>? _shared;
+
+  Future<WebBlobStore?> get _blobs =>
+      _given ?? (_shared ??= openWebBlobStore());
+
   static const String _indexKey = 'sketch_web_projects_index_v2';
   static const String _projectPrefix = 'sketch_web_proj_v2_';
 
@@ -621,9 +666,9 @@ class _WebProjectStorage implements _ProjectStorageBackend {
     final projects = <SketchDocument>[];
 
     for (final id in index) {
-      final raw = prefs.getString('$_projectPrefix$id');
-      if (raw == null || raw.isEmpty) continue;
       try {
+        final raw = await _read(prefs, id);
+        if (raw == null || raw.isEmpty) continue;
         final decoded = jsonDecode(raw);
         if (decoded is! Map) continue;
         final doc = SketchDocument.fromJson(
@@ -633,16 +678,51 @@ class _WebProjectStorage implements _ProjectStorageBackend {
         );
         projects.add(doc);
         _lastSavedJsonById[id] = raw;
-      } catch (_) {}
+      } catch (error) {
+        debugPrint('Could not load project $id: $error');
+      }
     }
 
     projects.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return projects;
   }
 
+  /// The stored JSON of a project, moving a preferences copy to IndexedDB. The
+  /// copy is removed only after IndexedDB returns the same text.
+  Future<String?> _read(SharedPreferences prefs, String id) async {
+    final key = '$_projectPrefix$id';
+    final legacy = prefs.getString(key);
+    final blobs = await _blobs;
+    if (blobs == null) return legacy;
+
+    final stored = await blobs.read(key);
+    if (legacy == null) return stored;
+    // Both exist when an older build saved after the move: the newer one wins.
+    final raw =
+        stored != null && !_updatedAt(legacy).isAfter(_updatedAt(stored))
+        ? stored
+        : legacy;
+    try {
+      if (raw != stored) await blobs.write(key, raw);
+      if (await blobs.read(key) == raw) await prefs.remove(key);
+    } catch (error) {
+      debugPrint('Project $id stays in local storage: $error');
+    }
+    return raw;
+  }
+
+  static DateTime _updatedAt(String raw) {
+    try {
+      final document = (jsonDecode(raw) as Map)['document'] as Map;
+      return DateTime.parse(document['updatedAt'] as String);
+    } catch (_) {
+      return DateTime(0);
+    }
+  }
+
   @override
   Future<void> save(SketchDocument project) async {
-    // Images are embedded here; browser quotas (about 5 MB) apply.
+    // Images are embedded here; the browser quota applies.
     final jsonMap = await project.toPortableJson(requireAll: false);
     final encoded = !kIsWeb && _documentPointCount(project) >= 500
         ? await compute(_encodeProjectJson, jsonMap)
@@ -655,7 +735,12 @@ class _WebProjectStorage implements _ProjectStorageBackend {
     );
     index.add(project.id);
 
-    if (!await prefs.setString('$_projectPrefix${project.id}', encoded)) {
+    final key = '$_projectPrefix${project.id}';
+    final blobs = await _blobs;
+    if (blobs != null) {
+      await blobs.write(key, encoded);
+      await prefs.remove(key);
+    } else if (!await prefs.setString(key, encoded)) {
       throw StateError('Project does not fit in browser storage');
     }
     await prefs.setStringList(_indexKey, index.toList());
@@ -673,9 +758,9 @@ class _WebProjectStorage implements _ProjectStorageBackend {
     required String defaultLayerName,
   }) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('$_projectPrefix$id');
-    if (raw == null || raw.isEmpty) return null;
     try {
+      final raw = await _read(prefs, id);
+      if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       return SketchDocument.fromJson(
@@ -696,6 +781,7 @@ class _WebProjectStorage implements _ProjectStorageBackend {
     );
     index.remove(id);
 
+    await (await _blobs)?.delete('$_projectPrefix$id');
     await prefs.remove('$_projectPrefix$id');
     await prefs.setStringList(_indexKey, index.toList());
     _lastSavedJsonById.remove(id);
@@ -768,24 +854,24 @@ class PalettePreferences {
 
 /// Small UI preferences that are not part of the artwork.
 class EditorPreferences {
-  static const String _gestureHintKey = 'sketch_gesture_hint_v1';
+  static const String _tourKey = 'sketch_tour_v1';
 
-  Future<bool> gestureHintSeen() async {
+  Future<bool> tourSeen() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_gestureHintKey) ?? false;
+      return prefs.getBool(_tourKey) ?? false;
     } catch (error) {
-      debugPrint('Could not read the gesture hint flag: $error');
+      debugPrint('Could not read the tour flag: $error');
       return false;
     }
   }
 
-  Future<void> markGestureHintSeen() async {
+  Future<void> setTourSeen(bool value) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_gestureHintKey, true);
+      await prefs.setBool(_tourKey, value);
     } catch (error) {
-      debugPrint('Could not persist the gesture hint flag: $error');
+      debugPrint('Could not persist the tour flag: $error');
     }
   }
 }

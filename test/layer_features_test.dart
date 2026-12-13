@@ -174,7 +174,7 @@ void main() {
         final json = _document([
           _layer('a', [stroke], blend: mode, alphaLock: true),
         ]).toJson();
-        expect(json['version'], kProjectFormatVersion);
+        expect(json['version'], kImageFormatVersion);
         final back = SketchDocument.fromJson(
           jsonDecode(jsonEncode(json)) as Map<String, dynamic>,
         ).layers.single;
@@ -197,7 +197,7 @@ void main() {
         _layer('a', [line.copyWith(atop: true)]),
       ]) {
         // The sync file is this JSON: builds without v4 refuse to load it.
-        expect(version(layer), kProjectFormatVersion);
+        expect(version(layer), kImageFormatVersion);
       }
     });
 
@@ -443,7 +443,7 @@ void main() {
       final before = await _render(controller.document);
       expect(await controller.mergeDown('b'), LayerMergeResult.success);
       expect(controller.document.hasRaster, isTrue);
-      expect(controller.document.toJson()['version'], kProjectFormatVersion);
+      expect(controller.document.toJson()['version'], kImageFormatVersion);
       expect(
         _difference(await _render(controller.document), before),
         lessThanOrEqualTo(3),

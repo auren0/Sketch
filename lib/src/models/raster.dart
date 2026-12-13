@@ -1,10 +1,9 @@
-import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
-import 'brush.dart';
+import 'boxed_item.dart';
 import 'stroke.dart';
 
 /// Longest side of a stored raster image.
@@ -41,36 +40,21 @@ class RasterAsset {
   Future<Uint8List?> read() async => _bytes ?? await _loader?.call();
 }
 
-/// An image placed in a layer, in the same ordered list as the strokes.
-///
-/// It extends [Stroke] so layers, undo, caches and merging treat both alike;
-/// it has no points. The image is scaled (negative = mirrored) and rotated
-/// about the centre of its unrotated rectangle at [position].
-class RasterItem extends Stroke {
+/// An image placed in a layer, in the same ordered list as the strokes. Its
+/// box is the unrotated rectangle of the image at [position].
+class RasterItem extends BoxedItem {
   const RasterItem({
     required super.id,
     required this.asset,
     required this.width,
     required this.height,
     required this.position,
-    this.scaleX = 1,
-    this.scaleY = 1,
-    this.rotation = 0,
+    super.scaleX,
+    super.scaleY,
+    super.rotation,
     this.behind = false,
     super.atop,
-  }) : super(
-         tool: EditorTool.pixel,
-         color: const Color(0x00000000),
-         size: 1,
-         opacity: 1,
-         hardness: 1,
-         smoothing: 0,
-         spacing: 1,
-         pressureEnabled: false,
-         tiltEnabled: false,
-         seed: 1,
-         points: const [],
-       );
+  });
 
   static const String type = 'image';
 
@@ -80,9 +64,6 @@ class RasterItem extends Stroke {
   final int width;
   final int height;
   final Offset position;
-  final double scaleX;
-  final double scaleY;
-  final double rotation;
 
   /// Painted underneath what the layer already contains (bucket fill under
   /// line art).
@@ -117,21 +98,26 @@ class RasterItem extends Stroke {
     );
   }
 
+  @override
+  Size get boxSize => Size(width.toDouble(), height.toDouble());
+
+  @override
   Offset get center =>
       position + Offset(width * scaleX.abs() / 2, height * scaleY.abs() / 2);
 
   @override
-  Rect get bounds {
-    final w = width * scaleX.abs();
-    final h = height * scaleY.abs();
-    final cos = math.cos(rotation).abs();
-    final sin = math.sin(rotation).abs();
-    return Rect.fromCenter(
-      center: center,
-      width: w * cos + h * sin,
-      height: w * sin + h * cos,
-    );
-  }
+  RasterItem placed({
+    required Offset center,
+    required double scaleX,
+    required double scaleY,
+    required double rotation,
+  }) => copyWith(
+    position:
+        center - Offset(width * scaleX.abs() / 2, height * scaleY.abs() / 2),
+    scaleX: scaleX,
+    scaleY: scaleY,
+    rotation: rotation,
+  );
 
   @override
   Map<String, dynamic> toJson() {
