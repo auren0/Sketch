@@ -74,4 +74,45 @@ void main() {
     await tester.pump();
     expect(closed, isTrue);
   });
+
+  testWidgets('leaving the stress test stops it before its editor is gone', (
+    tester,
+  ) async {
+    DrawingController build() => DrawingController(
+      document: SketchDocument.blank(name: 'Mine', width: 400, height: 300),
+    )..setViewSize(const ui.Size(400, 300));
+    final controller = build();
+    final throwaway = build();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DebugPerfOverlay(
+            controller: controller,
+            onClose: () {},
+            stressPage: (onReady) => TextButton(
+              onPressed: () => onReady(throwaway),
+              child: const Text('start'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Stress test'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('start'));
+    for (var i = 0; i < 30; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(throwaway.document.name, 'Stress');
+
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    throwaway.dispose();
+    await tester.pump(const Duration(seconds: 6));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Stress test stopped'), findsOneWidget);
+    expect(controller.document.name, 'Mine');
+  });
 }

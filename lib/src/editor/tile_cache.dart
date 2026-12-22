@@ -4,12 +4,17 @@ import 'dart:ui' as ui;
 
 import '../models/stroke.dart';
 import '../rendering/stroke_renderer.dart';
+import 'debug_perf_metrics.dart';
 
 /// Physical pixel dimension of one square screen-resolution layer tile.
 ///
 /// 512x512 RGBA = 1 MB per tile, balancing draw-call count and dirty-tile
 /// re-bake cost when strokes overlap.
 const int kTileSize = 512;
+
+/// Paint passes for which a drawn tile counts as still on screen. One frame
+/// takes up to two passes, and a layer's turn comes at any point of a pass.
+const int _kRecentPasses = 4;
 
 /// Inclusive integer range of tile coordinates `(tx, ty)` inside a [TileGrid].
 class TileRange {
@@ -355,6 +360,10 @@ class TileCacheManager {
   }
 
   /// Bakes [coord] from [strokes] intersecting [grid.tileDocBounds].
+  ///
+  /// With [keepRecent] nothing on screen is evicted to make room: when all
+  /// visible tiles do not fit, layers would otherwise push each other out and
+  /// be baked again on every frame.
   ui.Image? bakeTile(
     LayerTileState state,
     TileGrid grid,
@@ -362,11 +371,13 @@ class TileCacheManager {
     List<Stroke> strokes, {
     required ui.Rect docBounds,
     required int maxBytes,
+    bool keepRecent = false,
   }) {
     if (!_evictFor(
       kTileSize * kTileSize * 4,
       maxBytes,
       protectedLayerId: state.layerId,
+      keepRecent: keepRecent,
     )) {
       return null;
     }
@@ -374,8 +385,10 @@ class TileCacheManager {
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     grid.applyTileTransform(canvas, coord.tx, coord.ty, docBounds);
+    if (kPerfDiagnostics) RenderCounters.tilesBaked++;
     for (final stroke in strokes) {
       if (!stroke.bounds.overlaps(tileDocRect)) continue;
+      if (kPerfDiagnostics) RenderCounters.tileStrokes++;
       StrokeRenderer.paint(canvas, stroke);
     }
     final picture = recorder.endRecording();
@@ -419,6 +432,7 @@ class TileCacheManager {
           }
         }
         if (!hasOverlap) continue;
+        if (kPerfDiagnostics) RenderCounters.tilesIncremental++;
 
         final recorder = ui.PictureRecorder();
         final canvas = ui.Canvas(recorder)
@@ -521,9 +535,23 @@ class TileCacheManager {
 
   /// Evicts tiles in LRU order until `_totalBytes + neededBytes <= maxBytes`.
   /// Prefers tiles from previous frames, fallback grids, and non-protected layers.
-  bool _evictFor(int neededBytes, int maxBytes, {String? protectedLayerId}) {
+  bool _evictFor(
+    int neededBytes,
+    int maxBytes, {
+    String? protectedLayerId,
+    bool keepRecent = false,
+  }) {
     if (neededBytes > maxBytes) return false;
     if (_totalBytes + neededBytes <= maxBytes) return true;
+
+    if (keepRecent) {
+      for (final entry in _lru.keys.toList()) {
+        if (entry.lastFrame > _frameStamp - _kRecentPasses) continue;
+        _evictEntry(entry);
+        if (_totalBytes + neededBytes <= maxBytes) return true;
+      }
+      return false;
+    }
 
     // Pass 1: evict tiles not used in the current frame (offscreen / old fallback).
     for (final entry in _lru.keys.toList()) {

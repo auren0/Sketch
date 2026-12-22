@@ -1,15 +1,17 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../editor/debug_perf_metrics.dart';
 import '../../editor/drawing_controller.dart';
+import '../../editor/perf_report_sink.dart';
+import '../../editor/perf_stress.dart';
 
-/// Debug-only performance diagnostics overlay.
+/// Performance diagnostics overlay for debug and profile builds.
 ///
-/// Compiled out / unreachable in profile and release builds (`kDebugMode`).
+/// Compiled out / unreachable in release builds (`kPerfDiagnostics`).
 /// Reuses Flutter's `FrameTiming` callback and updates at a throttled interval
 /// inside a [RepaintBoundary], ignoring its own HUD-only frame so idle canvases
 /// do not spin continuously.
@@ -18,10 +20,15 @@ class DebugPerfOverlay extends StatefulWidget {
     super.key,
     required this.controller,
     required this.onClose,
+    this.stressPage,
   });
 
   final DrawingController controller;
   final VoidCallback onClose;
+
+  /// Builds an editor on a throwaway document for the stress test and hands
+  /// over its controller; without it the test is not offered.
+  final Widget Function(ValueChanged<DrawingController> onReady)? stressPage;
 
   @override
   State<DebugPerfOverlay> createState() => _DebugPerfOverlayState();
@@ -43,11 +50,12 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
   _Stats _buildStats = const _Stats.zero();
   _Stats _rasterStats = const _Stats.zero();
   DebugRenderSnapshot? _snapshot;
+  String? _stressStatus;
 
   @override
   void initState() {
     super.initState();
-    if (!kDebugMode) return;
+    if (!kPerfDiagnostics) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     _fpsWindowStartMs = now;
     _lastUiUpdateMs = now;
@@ -57,14 +65,14 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
 
   @override
   void dispose() {
-    if (kDebugMode) {
+    if (kPerfDiagnostics) {
       WidgetsBinding.instance.removeTimingsCallback(_onTimings);
     }
     super.dispose();
   }
 
   void _onTimings(List<FrameTiming> timings) {
-    if (!mounted || !kDebugMode) return;
+    if (!mounted || !kPerfDiagnostics) return;
     if (_ignoreNextHudTiming && timings.length == 1) {
       _ignoreNextHudTiming = false;
       return;
@@ -123,6 +131,36 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
     });
   }
 
+  Future<void> _runStressTest() async {
+    final stressPage = widget.stressPage;
+    if (stressPage == null) return;
+    final navigator = Navigator.of(context);
+    StressRunner? runner;
+    String? status;
+    late final Route<void> route;
+    Future<void> run(DrawingController controller) async {
+      final active = runner = StressRunner(controller);
+      final report = await active.run();
+      if (report == null) return;
+      try {
+        final now = DateTime.now().millisecondsSinceEpoch;
+        status = 'Stress report: ${await savePerfReport('sketch_stress_$now.txt', report)}';
+      } catch (error) {
+        status = 'Stress report is in the console only: $error';
+      }
+      debugPrint(status);
+      if (route.isActive) navigator.removeRoute(route);
+    }
+
+    route = MaterialPageRoute<void>(
+      builder: (_) => stressPage((controller) => unawaited(run(controller))),
+    );
+    await navigator.push(route);
+    // Leaving the page early stops the test before its controller is gone.
+    runner?.cancel();
+    if (mounted) setState(() => _stressStatus = status ?? 'Stress test stopped');
+  }
+
   void _logToConsole() {
     final snap = widget.controller.debugPerfSnapshot();
     if (snap == null) return;
@@ -142,7 +180,7 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
 
   @override
   Widget build(BuildContext context) {
-    if (!kDebugMode) return const SizedBox.shrink();
+    if (!kPerfDiagnostics) return const SizedBox.shrink();
     final snap = _snapshot ?? widget.controller.debugPerfSnapshot();
     if (snap == null) return const SizedBox.shrink();
 
@@ -180,8 +218,10 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text(
                         'DEBUG PERF',
@@ -193,11 +233,13 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
                           decoration: TextDecoration.none,
                         ),
                       ),
-                      const SizedBox(width: 10),
                       _MiniAction(label: 'Log', onTap: _logToConsole),
-                      const SizedBox(width: 6),
                       _MiniAction(label: 'Reset', onTap: _reset),
-                      const SizedBox(width: 6),
+                      if (widget.stressPage != null)
+                        _MiniAction(
+                          label: 'Stress test',
+                          onTap: () => unawaited(_runStressTest()),
+                        ),
                       _MiniAction(label: 'x', onTap: widget.onClose),
                     ],
                   ),
@@ -249,6 +291,8 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
                     'Path: ${snap.renderPath}',
                     style: style.copyWith(color: const Color(0xFF34C759)),
                   ),
+                  if (_stressStatus case final status?)
+                    Text(status, style: dimStyle),
                 ],
               ),
             ),

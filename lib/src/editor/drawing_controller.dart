@@ -314,23 +314,23 @@ class DrawingController extends ChangeNotifier {
   static const double maxStabilizerRadius = 40;
 
   final RenderBudget _budget;
-  final DebugRenderTracker? _perf = kDebugMode ? DebugRenderTracker() : null;
+  final DebugRenderTracker? _perf = kPerfDiagnostics ? DebugRenderTracker() : null;
 
   RenderBudget get renderBudget => _budget;
 
-  /// Marks the start of a document paint frame (debug builds only).
+  /// Marks the start of a document paint frame (diagnostics only).
   void debugBeginFrame() {
-    if (kDebugMode) _perf?.beginFrame();
+    if (kPerfDiagnostics) _perf?.beginFrame();
   }
 
-  /// Resets debug performance counters (debug builds only).
+  /// Resets debug performance counters (diagnostics only).
   void resetDebugPerfCounters() {
-    if (kDebugMode) _perf?.reset();
+    if (kPerfDiagnostics) _perf?.reset();
   }
 
-  /// Returns a snapshot of live rendering metrics, or null outside debug mode.
+  /// Returns a snapshot of live rendering metrics, or null in release builds.
   DebugRenderSnapshot? debugPerfSnapshot() {
-    if (!kDebugMode) return null;
+    if (!kPerfDiagnostics) return null;
     final tracker = _perf;
     if (tracker == null) return null;
 
@@ -478,6 +478,10 @@ class DrawingController extends ChangeNotifier {
 
   /// True from a view change until it settles; screen snapshots wait for that.
   bool _viewMoving = false;
+
+  /// True once the gesture has zoomed or rotated. Until then it only pans, so
+  /// tiles baked at the current scale stay valid.
+  bool _viewRescaled = false;
   Timer? _qualityRefreshTimer;
   Timer? _tileRebakeTimer;
   Stopwatch? _frameBakeStopwatch;
@@ -520,6 +524,12 @@ class DrawingController extends ChangeNotifier {
 
   int get tileCacheBytes => _tiles.totalBytes;
   int get tileCacheCount => _tiles.tileCount;
+
+  /// Whether the view has settled and no tile is waiting to be baked.
+  bool get isViewSettled =>
+      !_viewMoving &&
+      _tileRebakeTimer == null &&
+      !(_qualityRefreshTimer?.isActive ?? false);
 
   bool get canUndo => _history.canUndo;
   bool get canRedo => _history.canRedo;
@@ -657,6 +667,7 @@ class DrawingController extends ChangeNotifier {
 
   void _afterViewportChange({bool forceNotify = false}) {
     _onViewMoved();
+    _viewRescaled = true;
     _beginInteractivePreview();
     _scheduleQualityRefresh();
     canvasTick.ping();
@@ -687,6 +698,7 @@ class DrawingController extends ChangeNotifier {
     _qualityRefreshTimer?.cancel();
     _qualityRefreshTimer = Timer(const Duration(milliseconds: 350), () {
       _viewMoving = false;
+      _viewRescaled = false;
       _gestureComposite.dispose();
       final settledView = _currentScreenViewKey();
       for (final cache in _caches.values) {
@@ -1288,7 +1300,7 @@ class DrawingController extends ChangeNotifier {
             _viewport.rotation,
             devicePixelRatio,
           )) {
-        final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+        final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
         _tiles.paintIncremental(
           tileState,
           grid,
@@ -1296,7 +1308,7 @@ class DrawingController extends ChangeNotifier {
           docBounds: _document.bounds,
         );
         _tiles.releaseFallback(tileState);
-        if (kDebugMode && sw != null) {
+        if (kPerfDiagnostics && sw != null) {
           sw.stop();
           _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
         }
@@ -1357,7 +1369,7 @@ class DrawingController extends ChangeNotifier {
   }
 
   void paintActiveStroke(ui.Canvas canvas) {
-    final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     // Preview alpha lock the way the committed stroke will be painted.
     final atop =
         (activeLayer?.alphaLock ?? false) &&
@@ -1370,7 +1382,7 @@ class DrawingController extends ChangeNotifier {
     }
     _paintActiveContent(canvas);
     if (atop) canvas.restore();
-    if (kDebugMode && sw != null) {
+    if (kPerfDiagnostics && sw != null) {
       sw.stop();
       final pts = _active != null
           ? _active!.lanes.fold<int>(0, (sum, l) => sum + l.points.length)
@@ -1824,7 +1836,7 @@ class DrawingController extends ChangeNotifier {
           break;
         }
         bakedAny = true;
-        if (kDebugMode) {
+        if (kPerfDiagnostics) {
           _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
         }
       }
@@ -2034,7 +2046,7 @@ class DrawingController extends ChangeNotifier {
     if (_viewMoving) return false;
     final key = _groupBufferKey(tag, layers);
     if (buffer.image != null && buffer.key == key) {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
       }
       _drawBufferMapped(canvas, buffer);
@@ -2058,7 +2070,7 @@ class DrawingController extends ChangeNotifier {
     final visibleDoc = _document.bounds.intersect(
       _viewport.visibleDocumentRect,
     );
-    final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     final recorder = ui.PictureRecorder();
     final recCanvas = ui.Canvas(recorder);
     _applyViewTransform(recCanvas, dpr);
@@ -2092,6 +2104,7 @@ class DrawingController extends ChangeNotifier {
     }
     final picture = recorder.endRecording();
     buffer.image = picture.toImageSync(width, height);
+    if (kPerfDiagnostics) RenderCounters.composites++;
     buffer.key = key;
     buffer.origin = _viewport.origin;
     buffer.scale = _viewport.scale;
@@ -2099,7 +2112,7 @@ class DrawingController extends ChangeNotifier {
     buffer.dpr = dpr;
     buffer.visibleDocRect = visibleDoc;
     picture.dispose();
-    if (kDebugMode && sw != null) {
+    if (kPerfDiagnostics && sw != null) {
       sw.stop();
       _perf?.recordSnapshotBuild(sw.elapsedMicroseconds / 1000.0);
       _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: false);
@@ -2118,7 +2131,7 @@ class DrawingController extends ChangeNotifier {
     if (_gestureComposite.image != null &&
         _gestureComposite.key == _documentVersion &&
         _bufferCoversVisibleDoc(_gestureComposite, visibleDoc)) {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
       }
       _drawBufferMapped(canvas, _gestureComposite);
@@ -2135,7 +2148,7 @@ class DrawingController extends ChangeNotifier {
       return false;
     }
 
-    final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     final recorder = ui.PictureRecorder();
     final recCanvas = ui.Canvas(recorder);
     _applyViewTransform(recCanvas, dpr);
@@ -2190,6 +2203,7 @@ class DrawingController extends ChangeNotifier {
     }
     final picture = recorder.endRecording();
     _gestureComposite.image = picture.toImageSync(width, height);
+    if (kPerfDiagnostics) RenderCounters.composites++;
     _gestureComposite.key = _documentVersion;
     _gestureComposite.origin = _viewport.origin;
     _gestureComposite.scale = _viewport.scale;
@@ -2197,7 +2211,7 @@ class DrawingController extends ChangeNotifier {
     _gestureComposite.dpr = dpr;
     _gestureComposite.visibleDocRect = visibleDoc;
     picture.dispose();
-    if (kDebugMode && sw != null) {
+    if (kPerfDiagnostics && sw != null) {
       sw.stop();
       _perf?.recordSnapshotBuild(sw.elapsedMicroseconds / 1000.0);
     }
@@ -2215,7 +2229,7 @@ class DrawingController extends ChangeNotifier {
     final state = _ensureTileState(layer);
 
     if (layer.strokes.isEmpty) {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.tiles, cacheHit: true);
       }
       if (hasActiveStroke) {
@@ -2265,7 +2279,9 @@ class DrawingController extends ChangeNotifier {
       }
     }
 
-    if (!_viewMoving && missing.isNotEmpty) {
+    // While panning, a tile that scrolls into view is baked once; replaying
+    // its strokes on every frame of the gesture costs the same each time.
+    if ((!_viewMoving || !_viewRescaled) && missing.isNotEmpty) {
       final sw = _frameBakeStopwatch ?? (Stopwatch()..start());
       final remaining = <TileCoord>[];
       var bakedHere = 0;
@@ -2291,6 +2307,7 @@ class DrawingController extends ChangeNotifier {
           layer.strokes,
           docBounds: _document.bounds,
           maxBytes: _effectiveTileBudgetBytes,
+          keepRecent: _viewMoving,
         );
         if (img == null) {
           remaining.addAll(missing.sublist(i));
@@ -2298,7 +2315,7 @@ class DrawingController extends ChangeNotifier {
         }
         bakedHere++;
       }
-      if (kDebugMode && bakedHere > 0) {
+      if (kPerfDiagnostics && bakedHere > 0) {
         _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
       }
       missing
@@ -2316,7 +2333,7 @@ class DrawingController extends ChangeNotifier {
       _tiles.releaseFallback(state);
     }
 
-    if (kDebugMode) {
+    if (kPerfDiagnostics) {
       _perf?.recordLayerPath(
         DebugRenderPath.tiles,
         cacheHit: missing.isEmpty,
@@ -2489,7 +2506,7 @@ class DrawingController extends ChangeNotifier {
           DocumentRenderer.compositePaint(layer),
         );
       }
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.vector, cacheHit: false);
       }
       _paintLayerContent(
@@ -2512,7 +2529,7 @@ class DrawingController extends ChangeNotifier {
         cache.screen != null &&
         _screenCoversVisibleDoc(cache, visibleDoc)) {
       if (cache.pending.isEmpty && !hasActiveStroke) {
-        if (kDebugMode) {
+        if (kPerfDiagnostics) {
           _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
         }
         _drawScreenProxy(
@@ -2538,7 +2555,7 @@ class DrawingController extends ChangeNotifier {
           DocumentRenderer.compositePaint(layer),
         );
       }
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
       }
       _drawScreenProxy(canvas, cache, ui.Paint());
@@ -2568,7 +2585,7 @@ class DrawingController extends ChangeNotifier {
         : null;
 
     if (screen != null && cache.pending.isEmpty && !hasActiveStroke) {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
       }
       _drawScreen(canvas, screen, DocumentRenderer.compositePaint(layer));
@@ -2598,7 +2615,7 @@ class DrawingController extends ChangeNotifier {
         !cache.imageStale &&
         cache.pending.isEmpty &&
         !hasActiveStroke) {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.documentRaster, cacheHit: true);
       }
       final image = cache.image!;
@@ -2632,13 +2649,13 @@ class DrawingController extends ChangeNotifier {
       );
     }
     if (screen != null) {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
       }
       _drawScreen(canvas, screen, ui.Paint());
       _paintStrokesCulled(canvas, cache.pending, visibleDoc);
     } else {
-      if (kDebugMode) {
+      if (kPerfDiagnostics) {
         final rasterHit =
             cache.image != null &&
             !cache.imageStale &&
@@ -2687,7 +2704,7 @@ class DrawingController extends ChangeNotifier {
     }
     if (used + width * height * 4 > _budget.maxScreenCacheBytes) return null;
 
-    final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     final visibleDoc = _document.bounds.intersect(_viewport.visibleDocumentRect);
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
@@ -2711,7 +2728,7 @@ class DrawingController extends ChangeNotifier {
     cache.screenDpr = dpr;
     cache.screenVisibleDocRect = visibleDoc;
     picture.dispose();
-    if (kDebugMode && sw != null) {
+    if (kPerfDiagnostics && sw != null) {
       sw.stop();
       _perf?.recordSnapshotBuild(sw.elapsedMicroseconds / 1000.0);
     }
@@ -2805,7 +2822,7 @@ class DrawingController extends ChangeNotifier {
   void _bake(_LayerCache cache) {
     // Heavy layers keep the strokes sharp as vectors until they are rebuilt.
     if (cache.pending.isEmpty || cache.heavy) return;
-    final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     final bakedCount = cache.pending.length;
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
@@ -2843,7 +2860,7 @@ class DrawingController extends ChangeNotifier {
     } else {
       cache.extras.add(strokes);
     }
-    if (kDebugMode && sw != null) {
+    if (kPerfDiagnostics && sw != null) {
       sw.stop();
       _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
     }
@@ -2904,7 +2921,7 @@ class DrawingController extends ChangeNotifier {
   }
 
   void _rebuildCache(SketchLayer layer, _LayerCache cache) {
-    final Stopwatch? sw = kDebugMode ? (Stopwatch()..start()) : null;
+    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     cache.dispose();
     cache.base = null;
     cache.image = null;
@@ -2938,7 +2955,7 @@ class DrawingController extends ChangeNotifier {
         cache.base = null;
       }
     }
-    if (kDebugMode && sw != null) {
+    if (kPerfDiagnostics && sw != null) {
       sw.stop();
       _perf?.recordRebuild(sw.elapsedMicroseconds / 1000.0);
     }

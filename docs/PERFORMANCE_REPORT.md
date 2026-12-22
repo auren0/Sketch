@@ -403,6 +403,24 @@ flutter build web --release
 - **Static Analysis & Tests**: `dart format lib test`, `flutter analyze` (`No issues found!`), `flutter test` (**87/87 tests passed**, including `test/autosave_and_resize_test.dart`).
 - **Builds Verified**: Windows Release (`build\windows\x64\runner\Release\sketch.exe`) and Web Release (`build\web`). Android APK build was not executed in this pass (cross-platform `compute()` from `flutter/foundation.dart` used with no platform-breaking imports).
 
+## 14. Stress test on real hardware (2026-12-22)
 
+Profile and debug builds only. In the editor press F9 and "Stress test", or run
+it alone, together with timings of single GPU operations:
 
+```
+flutter run --profile -d windows -t tool/stress_app.dart
+flutter build web --profile --wasm -t tool/stress_app.dart
+```
 
+It works on a throwaway document, prints every line with the prefix `[Stress]`
+and saves `sketch_stress_<time>.txt` to the downloads folder. `wall` is the time
+the whole phase took, `queue` the wait between the end of the build and the
+start of rasterization: that is where `toImageSync` tiles are rasterized, so
+their cost is invisible in the build and raster times.
+
+Multi-threaded skwasm needs a cross-origin isolated page. `firebase.json` sends
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: credentialless`; any other host has to send them
+too. The report states whether they were in effect. A Google sign-in popup on
+the web, should it be added, will not work with this opener policy.

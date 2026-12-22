@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sketch/src/editor/debug_perf_metrics.dart';
 import 'package:sketch/src/editor/drawing_controller.dart';
 import 'package:sketch/src/editor/render_budget.dart';
 import 'package:sketch/src/editor/tile_cache.dart';
@@ -52,6 +53,47 @@ void main() {
     expect(manager.getTile(grid, const TileCoord(5, 0)), isNotNull);
     manager.clearAll();
     expect(manager.totalBytes, 0);
+  });
+
+  test('a full cache keeps the tiles on screen while panning', () {
+    final manager = TileCacheManager();
+    const bounds = ui.Rect.fromLTWH(0, 0, 4096, 4096);
+    TileGrid gridOf(String id) => manager.ensureCurrentGrid(
+      manager.stateFor(id),
+      scale: 1,
+      rotation: 0,
+      dpr: 1,
+      origin: ui.Offset.zero,
+    );
+    bool bake(String id, int tx) =>
+        manager.bakeTile(
+          manager.stateFor(id),
+          gridOf(id),
+          TileCoord(tx, 0),
+          const [],
+          docBounds: bounds,
+          maxBytes: 3 * 1024 * 1024,
+          keepRecent: true,
+        ) !=
+        null;
+
+    manager.beginFrame();
+    expect(bake('a', 0), isTrue);
+    expect(bake('b', 0), isTrue);
+    expect(bake('c', 0), isTrue);
+    // The next frame reaches layer d before a, b and c were touched again.
+    manager.beginFrame();
+    expect(bake('d', 0), isFalse);
+    expect(manager.getTile(gridOf('a'), const TileCoord(0, 0)), isNotNull);
+
+    // Tiles that left the screen make room.
+    for (var i = 0; i < 6; i++) {
+      manager.beginFrame();
+      manager.getTile(gridOf('a'), const TileCoord(0, 0));
+    }
+    expect(bake('d', 0), isTrue);
+    expect(manager.getTile(gridOf('a'), const TileCoord(0, 0)), isNotNull);
+    manager.clearAll();
   });
 
   test('dirty-tile incremental commit matches vector export (ink, eraser, alphaLock)', () async {
@@ -269,5 +311,60 @@ void main() {
     }
     expect(worst, lessThanOrEqualTo(10));
     expect(overTol, lessThan(300 * 300 * 4 * 0.005));
+  });
+
+  test('panning bakes the tiles that scroll into view only once', () async {
+    final blank = SketchDocument.blank(name: 'Pan', width: 2000, height: 400);
+    final doc = blank.withLayer(
+      blank.layers.single.copyWith(
+        strokes: [
+          for (var i = 0; i < 80; i++)
+            Stroke.fromBrush(
+              id: 'p-$i',
+              brush: BrushSpec.defaults(EditorTool.ink),
+              seed: i + 1,
+              points: [
+                for (final x in const [10.0, 1000.0, 1990.0])
+                  StrokePoint(
+                    position: ui.Offset(x, 10.0 + i * 4),
+                    pressure: 1,
+                    tilt: 0,
+                  ),
+              ],
+            ),
+        ],
+      ),
+    );
+    final controller = DrawingController(document: doc)
+      ..setViewSize(const ui.Size(500, 400));
+    addTearDown(controller.dispose);
+    controller
+      ..resetZoom()
+      ..panBy(ui.Offset(-controller.viewport.origin.dx, 0));
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+
+    Future<Uint8List> paint() {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder)
+        ..translate(controller.viewport.origin.dx, controller.viewport.origin.dy)
+        ..scale(controller.viewport.scale);
+      controller.paintDocumentLayers(canvas);
+      return _pixels(recorder.endRecording().toImageSync(500, 400));
+    }
+
+    await paint();
+    controller.panBy(const ui.Offset(-600, 0));
+    final moving = await paint();
+    RenderCounters.reset();
+    controller.panBy(const ui.Offset(-1, 0));
+    await paint();
+    controller.panBy(const ui.Offset(1, 0));
+    final again = await paint();
+    expect(RenderCounters.strokes, 0, reason: 'tiles must be reused');
+    expect(again, moving);
+
+    // Tiles baked mid-gesture are the ones a settled view shows.
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+    expect(await paint(), moving);
   });
 }

@@ -1,5 +1,39 @@
 import 'package:flutter/foundation.dart';
 
+/// Enables the rendering diagnostics (overlay, counters and stress test).
+///
+/// Debug mode is far too slow to measure, so profile builds have them as well.
+/// Constant false in release builds, where all of it is compiled out.
+const bool kPerfDiagnostics = !kReleaseMode;
+
+/// Work done by the renderer since the last [reset]; diagnostics only.
+abstract final class RenderCounters {
+  /// Strokes recorded into any canvas (screen, tiles or snapshots).
+  static int strokes = 0;
+
+  /// Opacity groups and alpha-lock layers opened for strokes.
+  static int strokeSaveLayers = 0;
+
+  /// Tiles baked from scratch, and the strokes replayed for that.
+  static int tilesBaked = 0;
+  static int tileStrokes = 0;
+
+  /// Tiles that got only the newly committed strokes painted on top.
+  static int tilesIncremental = 0;
+
+  /// Screen-sized composites made for groups and gestures.
+  static int composites = 0;
+
+  static void reset() {
+    strokes = 0;
+    strokeSaveLayers = 0;
+    tilesBaked = 0;
+    tileStrokes = 0;
+    tilesIncremental = 0;
+    composites = 0;
+  }
+}
+
 /// Render path taken when painting a layer in the editor viewport.
 enum DebugRenderPath {
   vector,

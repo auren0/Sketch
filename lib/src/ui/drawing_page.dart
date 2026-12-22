@@ -3,13 +3,13 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pasteboard/pasteboard.dart';
 
 import '../editor/canvas_ops.dart';
+import '../editor/debug_perf_metrics.dart';
 import '../editor/drawing_controller.dart';
 import '../editor/symmetry.dart';
 import '../editor/selection.dart';
@@ -51,10 +51,15 @@ class DrawingPage extends StatefulWidget {
     super.key,
     required this.project,
     required this.onChanged,
+    this.onDiagnosticsReady,
   });
 
   final SketchDocument project;
   final Future<void> Function(SketchDocument project) onChanged;
+
+  /// Set by the stress test, which drives the editor on a throwaway document:
+  /// nothing is saved and the user's preferences are neither read nor written.
+  final ValueChanged<DrawingController>? onDiagnosticsReady;
 
   @override
   State<DrawingPage> createState() => _DrawingPageState();
@@ -140,7 +145,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   int _tourStep = 0;
   bool _isWide = false;
   bool _debugPerfVisible =
-      kDebugMode && const bool.fromEnvironment('DEBUG_PERF_OVERLAY');
+      kPerfDiagnostics && const bool.fromEnvironment('DEBUG_PERF_OVERLAY');
   _EditorPanel? _panel;
   Future<bool>? _saveOperation;
 
@@ -168,7 +173,14 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
       );
     }
 
-    unawaited(_loadPreferences());
+    final onDiagnosticsReady = widget.onDiagnosticsReady;
+    if (onDiagnosticsReady == null) {
+      unawaited(_loadPreferences());
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) onDiagnosticsReady(controller);
+      });
+    }
   }
 
   @override
@@ -326,6 +338,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   void _onControllerChanged() {
+    if (widget.onDiagnosticsReady != null) return;
     if (crop.active && _cropState != _cropDependencies) crop.stop();
     // The first-run hint would cover the selection actions.
     if (_showHint && controller.selectActive) _dismissHint();
@@ -375,6 +388,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _persistBrushPreferences() async {
+    if (widget.onDiagnosticsReady != null) return;
     if (controller.brushVersion == _lastSavedBrushVersion) return;
     try {
       await _brushPreferences.save(controller.brushState);
@@ -385,6 +399,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   Future<void> _persistPalettePreferences() async {
+    if (widget.onDiagnosticsReady != null) return;
     if (controller.paletteVersion == _lastSavedPaletteVersion) return;
     try {
       await _palettePreferences.save(controller.paletteState);
@@ -1131,7 +1146,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
           controller.fitToView,
       const SingleActivator(LogicalKeyboardKey.digit1, meta: true):
           controller.resetZoom,
-      if (kDebugMode) ...{
+      if (kPerfDiagnostics) ...{
         const SingleActivator(LogicalKeyboardKey.f9): _toggleDebugPerf,
         const SingleActivator(
           LogicalKeyboardKey.keyD,
@@ -1148,7 +1163,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   void _toggleDebugPerf() {
-    if (!kDebugMode) return;
+    if (!kPerfDiagnostics) return;
     setState(() => _debugPerfVisible = !_debugPerfVisible);
   }
 
@@ -1424,12 +1439,17 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                           onSkip: _dismissHint,
                         ),
                       ),
-                    if (kDebugMode && _debugPerfVisible)
+                    if (kPerfDiagnostics && _debugPerfVisible)
                       DebugPerfOverlay(
                         controller: controller,
+                        stressPage: (onReady) => DrawingPage(
+                          project: SketchDocument.blank(name: 'Stress'),
+                          onChanged: (_) async {},
+                          onDiagnosticsReady: onReady,
+                        ),
                         onClose: _toggleDebugPerf,
                       ),
-                    if (kDebugMode && !_debugPerfVisible)
+                    if (kPerfDiagnostics && !_debugPerfVisible)
                       SafeArea(
                         child: Align(
                           alignment: Alignment.bottomLeft,
@@ -2878,7 +2898,7 @@ class _DocumentPainter extends CustomPainter {
     }
 
     final group = DocumentRenderer.isolatesLayers(document);
-    if (kDebugMode) controller.debugBeginFrame();
+    if (kPerfDiagnostics) controller.debugBeginFrame();
     if (group) canvas.saveLayer(docRect, Paint());
     controller.paintDocumentLayers(
       canvas,

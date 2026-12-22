@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
+import '../editor/debug_perf_metrics.dart';
 import '../models/brush.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
@@ -108,12 +109,14 @@ abstract final class StrokeRenderer {
     double? previewScale,
     RasterImageCache? images,
   }) {
+    if (kPerfDiagnostics) RenderCounters.strokes++;
     if (stroke is RasterItem) {
       _paintRaster(canvas, stroke, images ?? RasterImageCache.main);
       return;
     }
     if (stroke.atop) {
       // The whole stroke is combined, so its own parts overlap as usual.
+      if (kPerfDiagnostics) RenderCounters.strokeSaveLayers++;
       canvas.saveLayer(
         stroke.bounds.inflate(stroke.size),
         Paint()..blendMode = BlendMode.srcATop,
@@ -290,6 +293,7 @@ abstract final class StrokeRenderer {
         tool == EditorTool.marker || tool == EditorTool.highlighter;
     final grouped = normalizedOpacity < 0.999 && !appliesOpacityToPaint;
     if (grouped) {
+      if (kPerfDiagnostics) RenderCounters.strokeSaveLayers++;
       canvas.saveLayer(
         bounds,
         Paint()..color = Color.fromRGBO(255, 255, 255, normalizedOpacity),
