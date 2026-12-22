@@ -24,6 +24,7 @@ class CanvasViewport {
   double _rawRotation = 0; // unsnapped, so slow twists can leave the snap zone
   double _cos = 1;
   double _sin = 0;
+  Offset _exactOrigin = Offset.zero;
   Offset _origin = Offset.zero;
   bool _hasFit = false;
 
@@ -116,7 +117,7 @@ class CanvasViewport {
     if (!_hasFit && hadView) {
       fit();
     } else if (hadView) {
-      _origin = _originFor(center, _viewSize.center(Offset.zero));
+      _place(_originFor(center, _viewSize.center(Offset.zero)));
     }
   }
 
@@ -133,35 +134,48 @@ class CanvasViewport {
     if (!_hasFit) {
       fit();
     } else if (previousCenter != null) {
-      _origin = _originFor(previousCenter, _viewSize.center(Offset.zero));
+      _place(_originFor(previousCenter, _viewSize.center(Offset.zero)));
     }
   }
 
   /// Centers the document with padding. Never upscales beyond [fitMaxScale].
   void fit({double padding = 32}) {
     if (!hasViewSize) return;
+    _scale = _fitScale(padding);
+    _place(_originFor(
+      documentSize.center(Offset.zero),
+      _viewSize.center(Offset.zero),
+    ));
+    _hasFit = true;
+  }
+
+  double _fitScale(double padding) {
     final availableWidth = math.max(1.0, _viewSize.width - padding * 2);
     final availableHeight = math.max(1.0, _viewSize.height - padding * 2);
     final nextScale = math.min(
       availableWidth / _documentWidth,
       availableHeight / _documentHeight,
     );
-    _scale = nextScale.clamp(minScale, fitMaxScale).toDouble();
-    _origin = _originFor(
-      documentSize.center(Offset.zero),
-      _viewSize.center(Offset.zero),
+    return nextScale.clamp(minScale, fitMaxScale).toDouble();
+  }
+
+  /// Scale and origin [fit] gives an unrotated view.
+  (double, Offset) get overview {
+    final scale = _fitScale(32);
+    return (
+      scale,
+      _viewSize.center(Offset.zero) - documentSize.center(Offset.zero) * scale,
     );
-    _hasFit = true;
   }
 
   /// Sets 100% zoom, keeping the document center in the middle of the screen.
   void resetZoom() {
     if (!hasViewSize) return;
     _scale = 1.0.clamp(minScale, maxScale).toDouble();
-    _origin = _originFor(
+    _place(_originFor(
       documentSize.center(Offset.zero),
       _viewSize.center(Offset.zero),
-    );
+    ));
     _hasFit = true;
   }
 
@@ -178,7 +192,7 @@ class CanvasViewport {
     if (next == _rotation) return;
     final documentFocal = toDocument(focalScreen);
     _setRotation(next);
-    _origin = _originFor(documentFocal, focalScreen);
+    _place(_originFor(documentFocal, focalScreen));
     _hasFit = true;
   }
 
@@ -189,7 +203,7 @@ class CanvasViewport {
     final documentFocal = toDocument(center);
     _rawRotation = 0;
     _setRotation(0);
-    _origin = _originFor(documentFocal, center);
+    _place(_originFor(documentFocal, center));
   }
 
   void _setRotation(double radians) {
@@ -211,7 +225,7 @@ class CanvasViewport {
     if ((clamped - _scale).abs() < 1e-9) return;
     final documentFocal = toDocument(focalScreen);
     _scale = clamped;
-    _origin = _originFor(documentFocal, focalScreen);
+    _place(_originFor(documentFocal, focalScreen));
     _hasFit = true;
   }
 
@@ -225,13 +239,19 @@ class CanvasViewport {
     zoomAt(point, 0.8);
   }
 
-  void panBy(Offset screenDelta) {
-    _origin += screenDelta;
-  }
+  void panBy(Offset screenDelta) => _place(_exactOrigin + screenDelta);
+
+  void _place(Offset origin) => _exactOrigin = _origin = origin;
+
+  /// Shows the document at the nearest place that suits the pixels of the
+  /// screen, which [align] finds. The way panned so far is kept exactly, so
+  /// small steps do not get lost.
+  void alignOrigin(Offset Function(Offset origin) align) =>
+      _origin = align(_exactOrigin);
 
   /// Pans so a document point is centered in the viewport.
   void centerOn(Offset documentPoint) {
     if (!hasViewSize) return;
-    _origin = _originFor(documentPoint, _viewSize.center(Offset.zero));
+    _place(_originFor(documentPoint, _viewSize.center(Offset.zero)));
   }
 }

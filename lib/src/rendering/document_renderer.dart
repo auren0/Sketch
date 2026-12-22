@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
+
 import '../models/boxed_item.dart';
 import '../models/document.dart';
 import '../models/layer.dart';
@@ -88,19 +90,57 @@ abstract final class DocumentRenderer {
     canvas.restore();
   }
 
-  static void paintStrokes(ui.Canvas canvas, SketchLayer layer) {
-    for (final stroke in layer.strokes) {
-      StrokeRenderer.paint(canvas, stroke);
+  /// Whether [document] is slow enough to paint that the editor shows it from
+  /// tiles on every platform.
+  static bool isHeavy(SketchDocument document) {
+    var strokes = 0;
+    var points = 0;
+    for (final layer in document.layers) {
+      strokes += layer.strokes.length;
+      for (final stroke in layer.strokes) {
+        points += stroke.points.length;
+      }
     }
+    if (strokes >= 64 || points >= 6000) return true;
+    var discs = 0;
+    for (final layer in document.layers) {
+      for (final stroke in layer.strokes) {
+        discs += StrokeRenderer.discCount(stroke);
+      }
+    }
+    return discs >= _heavyDiscs;
   }
+
+  /// A frame that fills paths of this many discs takes some 15 ms on a desktop
+  /// GPU, and the paths take 10 MB.
+  static const int _heavyDiscs = 40000;
+
+  /// Whether images of [document] are painted from triangles, as tiles are, so
+  /// that they look like the editor does. Hundreds of long strokes in one
+  /// picture would also need gigabytes as paths, which browsers do not have.
+  static bool usesTriangles(SketchDocument document) =>
+      kIsWeb || isHeavy(document);
+
+  /// Paints strokes for an image of [pixelScale] pixels per document unit from
+  /// triangles, or from paths when it is null.
+  static LayerContentPainter strokePainter(double? pixelScale) =>
+      (canvas, layer) {
+        for (final stroke in layer.strokes) {
+          StrokeRenderer.paint(canvas, stroke, pixelScale: pixelScale);
+        }
+      };
 
   /// Renders the document at its native pixel size (or an explicit scale).
   /// Caller owns and must dispose the returned image.
+  ///
+  /// Images of parts of a document that are combined have to agree about
+  /// [triangles]; see [usesTriangles].
   static Future<ui.Image> renderToImage(
     SketchDocument document, {
     bool includeBackground = true,
     ui.Color? backgroundColor,
     double pixelRatio = 1,
+    bool? triangles,
   }) async {
     await RasterImageCache.main.load(document.rasterItems);
     final width = math.max(1, (document.width * pixelRatio).round());
@@ -113,7 +153,9 @@ abstract final class DocumentRenderer {
       document,
       includeBackground: includeBackground,
       backgroundColor: backgroundColor,
-      paintLayerContent: paintStrokes,
+      paintLayerContent: strokePainter(
+        triangles ?? usesTriangles(document) ? pixelRatio : null,
+      ),
     );
     final picture = recorder.endRecording();
     final image = await picture.toImage(width, height);
@@ -143,7 +185,7 @@ abstract final class DocumentRenderer {
       canvas,
       document,
       includeBackground: true,
-      paintLayerContent: paintStrokes,
+      paintLayerContent: strokePainter(usesTriangles(document) ? 1 : null),
     );
     final picture = recorder.endRecording();
     final image = await picture.toImage(1, 1);
@@ -199,6 +241,7 @@ abstract final class DocumentRenderer {
       canvas.save();
     }
 
+    final pixelScale = usesTriangles(document) ? scale : null;
     var remaining = maxStrokes;
     for (final layer in document.layers) {
       if (!layer.visible) continue;
@@ -215,6 +258,7 @@ abstract final class DocumentRenderer {
               contentCanvas,
               stroke,
               previewScale: scale,
+              pixelScale: pixelScale,
               images: images,
             );
           }

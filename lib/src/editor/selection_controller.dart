@@ -337,6 +337,10 @@ class SelectionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Layers that [paintLayer] draws.
+  Set<String> get transformedLayers =>
+      isPending ? _selected.keys.toSet() : const {};
+
   /// Draws [layer] with the pending transform. Returns false when the layer is
   /// not affected and should be painted as usual.
   bool paintLayer(ui.Canvas canvas, SketchLayer layer) {
@@ -401,8 +405,14 @@ class SelectionController extends ChangeNotifier {
       );
       canvas.translate(-area.left, -area.top);
     }
+    final viewport = editor.viewport;
+    final pixelScale = !DocumentRenderer.usesTriangles(editor.document)
+        ? null
+        : rasterize
+        ? 1.0
+        : viewport.scale * editor.devicePixelRatio;
     for (final item in run.items) {
-      StrokeRenderer.paint(canvas, item);
+      StrokeRenderer.paint(canvas, item, pixelScale: pixelScale);
     }
     final picture = recorder.endRecording();
     if (!rasterize) return (picture, null, ui.Rect.zero);

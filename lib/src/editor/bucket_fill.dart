@@ -32,6 +32,7 @@ Future<RasterItem?> bucketFillItem(
       document.withLayers(layers),
       includeBackground: false,
       pixelRatio: scale,
+      triangles: DocumentRenderer.usesTriangles(document),
     );
     final data = await image.toByteData();
     image.dispose();

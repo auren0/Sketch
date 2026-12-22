@@ -22,13 +22,14 @@ import 'canvas_viewport.dart';
 import 'debug_perf_metrics.dart';
 import 'layer_merge.dart';
 import 'history.dart';
+import 'live_stroke.dart';
 import 'render_budget.dart';
 import 'shape_geometry.dart';
 import 'snapping.dart';
 import 'selection.dart';
 import 'stroke_input.dart';
 import 'symmetry.dart';
-import 'tile_cache.dart';
+import 'tile_pyramid.dart';
 
 /// Repaint-only signal. Pointer samples ping this notifier so the canvas can
 /// repaint without rebuilding toolbars, panels or the whole widget tree.
@@ -59,6 +60,12 @@ class _ActiveStroke {
   final int seed;
   final StrokeSampler sampler;
   final StrokeStabilizer? stabilizer;
+
+  late final LiveStroke live = LiveStroke(
+    brush: brush,
+    seed: seed,
+    lanes: [for (final lane in lanes) lane.points],
+  );
 
   /// The drawn stroke first, then one per symmetry copy.
   late final List<_Lane> lanes;
@@ -91,6 +98,7 @@ class _ActiveStroke {
   }
 
   void dispose() {
+    live.dispose();
     bakedChunksImage?.dispose();
     bakedChunksImage = null;
     disposeChunks();
@@ -156,25 +164,6 @@ class _ActiveShape {
     width: settings.width,
     fillColor: settings.fill ? settings.fillColor ?? color : null,
   );
-}
-
-class _ScreenLayerBuffer {
-  ui.Image? image;
-  Object? key;
-  ui.Offset origin = ui.Offset.zero;
-  double scale = 1;
-  double rotation = 0;
-  double dpr = 1;
-  ui.Rect visibleDocRect = ui.Rect.zero;
-
-  int get bytes => image == null ? 0 : image!.width * image!.height * 4;
-
-  void dispose() {
-    image?.dispose();
-    image = null;
-    key = null;
-    visibleDocRect = ui.Rect.zero;
-  }
 }
 
 class _LayerCache {
@@ -290,7 +279,8 @@ class DrawingController extends ChangeNotifier {
     RenderBudget? budget,
   }) : _document = document,
        _brushes = brushState ?? BrushState.defaults(),
-       _budget = budget ?? RenderBudget.select() {
+       _budget = budget ?? RenderBudget.device {
+    StrokeRenderer.maxCacheBytes = _budget.maxGeometryCacheBytes;
     _viewport.setDocumentSize(document.width, document.height);
     _lastZoomPercent = _viewport.zoomPercent;
     zoomPercentNotifier = ValueNotifier<int>(_lastZoomPercent);
@@ -317,6 +307,12 @@ class DrawingController extends ChangeNotifier {
   final DebugRenderTracker? _perf = kPerfDiagnostics ? DebugRenderTracker() : null;
 
   RenderBudget get renderBudget => _budget;
+
+  /// Drops everything that is only kept to be faster later.
+  void releaseMemory() {
+    _tiles.trim();
+    StrokeRenderer.clearCache();
+  }
 
   /// Marks the start of a document paint frame (diagnostics only).
   void debugBeginFrame() {
@@ -360,7 +356,7 @@ class DrawingController extends ChangeNotifier {
     }
 
     var docCacheBytes = 0;
-    var screenCacheBytes = _groupBufferBytes;
+    var screenCacheBytes = _active?.live.bytes ?? 0;
     for (final cache in _caches.values) {
       final img = cache.image;
       if (img != null) docCacheBytes += img.width * img.height * 4;
@@ -404,10 +400,16 @@ class DrawingController extends ChangeNotifier {
       HistoryManager<SketchDocument>(limit: 60);
 
   final Map<String, _LayerCache> _caches = {};
-  final TileCacheManager _tiles = TileCacheManager();
-  final _ScreenLayerBuffer _belowBuffer = _ScreenLayerBuffer();
-  final _ScreenLayerBuffer _aboveBuffer = _ScreenLayerBuffer();
-  final _ScreenLayerBuffer _gestureComposite = _ScreenLayerBuffer();
+  late final TilePyramid _tiles = TilePyramid(
+    maxBytes: _budget.maxTileCacheBytes,
+    onChanged: canvasTick.ping,
+  );
+
+  /// Document version the tiles were last synchronized with.
+  int _tiledVersion = -1;
+
+  /// Layer whose opacity is being adjusted; it gets tiles of its own.
+  String? _adjustedLayerId;
   late final ValueNotifier<int> zoomPercentNotifier;
   final ValueNotifier<int> rotationDegreesNotifier = ValueNotifier<int>(0);
 
@@ -483,22 +485,8 @@ class DrawingController extends ChangeNotifier {
   /// tiles baked at the current scale stay valid.
   bool _viewRescaled = false;
   Timer? _qualityRefreshTimer;
-  Timer? _tileRebakeTimer;
-  Stopwatch? _frameBakeStopwatch;
   int _docStatsVersion = -1;
   bool _docIsHeavyForTiles = false;
-
-  int get _groupBufferBytes =>
-      _belowBuffer.bytes + _aboveBuffer.bytes + _gestureComposite.bytes;
-
-  int get _effectiveTileBudgetBytes =>
-      math.max(8 * 1024 * 1024, _budget.maxTileCacheBytes - _groupBufferBytes);
-
-  void _invalidateGroupBuffers() {
-    _belowBuffer.dispose();
-    _aboveBuffer.dispose();
-    _gestureComposite.dispose();
-  }
 
   SketchDocument get document => _document;
   CanvasViewport get viewport => _viewport;
@@ -528,8 +516,9 @@ class DrawingController extends ChangeNotifier {
   /// Whether the view has settled and no tile is waiting to be baked.
   bool get isViewSettled =>
       !_viewMoving &&
-      _tileRebakeTimer == null &&
-      !(_qualityRefreshTimer?.isActive ?? false);
+      !(_qualityRefreshTimer?.isActive ?? false) &&
+      (!_usesTileCache ||
+          _tiledVersion == _documentVersion && _tiles.isSettled);
 
   bool get canUndo => _history.canUndo;
   bool get canRedo => _history.canRedo;
@@ -643,10 +632,24 @@ class DrawingController extends ChangeNotifier {
   void panBy(ui.Offset screenDelta) {
     if (screenDelta == ui.Offset.zero) return;
     _viewport.panBy(screenDelta);
-    _onViewMoved();
+    // A pinch zooms and pans at once; it is aligned when it ends.
+    if (!_viewRescaled) _alignView();
+    _viewMoving = true;
     _beginInteractivePreview();
     _scheduleQualityRefresh();
     canvasTick.ping();
+  }
+
+  void _alignView() {
+    if (!_usesTileCache) return;
+    _viewport.alignOrigin(
+      (origin) => _tiles.alignedOrigin(
+        origin,
+        scale: _viewport.scale,
+        rotation: _viewport.rotation,
+        dpr: devicePixelRatio,
+      ),
+    );
   }
 
   void fitToView() {
@@ -659,14 +662,8 @@ class DrawingController extends ChangeNotifier {
     _afterViewportChange(forceNotify: true);
   }
 
-  void _onViewMoved() {
-    _viewMoving = true;
-    _tileRebakeTimer?.cancel();
-    _tileRebakeTimer = null;
-  }
-
   void _afterViewportChange({bool forceNotify = false}) {
-    _onViewMoved();
+    _viewMoving = true;
     _viewRescaled = true;
     _beginInteractivePreview();
     _scheduleQualityRefresh();
@@ -687,19 +684,20 @@ class DrawingController extends ChangeNotifier {
 
   void _beginInteractivePreview() {
     _qualityRefreshTimer?.cancel();
-    _tileRebakeTimer?.cancel();
-    _tileRebakeTimer = null;
     if (_rasterPreview) return;
     _rasterPreview = true;
     canvasTick.ping();
   }
 
+  /// A view that has not moved for this long is no longer part of a gesture.
+  static const Duration _settleDelay = Duration(milliseconds: 150);
+
   void _scheduleQualityRefresh() {
     _qualityRefreshTimer?.cancel();
-    _qualityRefreshTimer = Timer(const Duration(milliseconds: 350), () {
+    _qualityRefreshTimer = Timer(_settleDelay, () {
       _viewMoving = false;
       _viewRescaled = false;
-      _gestureComposite.dispose();
+      _alignView();
       final settledView = _currentScreenViewKey();
       for (final cache in _caches.values) {
         if (cache.screen != null && cache.screenView != settledView) {
@@ -711,7 +709,6 @@ class DrawingController extends ChangeNotifier {
       }
       _rasterPreview = false;
       _releasePreviewOnlyImages();
-      _pumpProgressiveTileRebake();
       canvasTick.ping();
     });
   }
@@ -1289,36 +1286,6 @@ class DrawingController extends ChangeNotifier {
     _history.record(_document, label);
     _document = nextDocument;
 
-    final tileState = _tiles.stateFor(layer.id);
-    if (identical(tileState.bakedRef, layer.strokes)) {
-      tileState.bakedRef = newStrokes;
-      tileState.bakedCount = newStrokes.length;
-      final grid = tileState.current;
-      if (grid != null &&
-          grid.matchesScaleAndRotation(
-            _viewport.scale,
-            _viewport.rotation,
-            devicePixelRatio,
-          )) {
-        final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
-        _tiles.paintIncremental(
-          tileState,
-          grid,
-          strokes,
-          docBounds: _document.bounds,
-        );
-        _tiles.releaseFallback(tileState);
-        if (kPerfDiagnostics && sw != null) {
-          sw.stop();
-          _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
-        }
-      } else {
-        _tiles.clearLayer(layer.id);
-        tileState.bakedRef = newStrokes;
-        tileState.bakedCount = newStrokes.length;
-      }
-    }
-
     final cache = _caches[layer.id];
     if (_usesTileCache) {
       if (cache != null) {
@@ -1343,11 +1310,6 @@ class DrawingController extends ChangeNotifier {
     }
 
     _documentVersion++;
-    _gestureComposite.dispose();
-    if (layer.id != _document.activeLayerId) {
-      _belowBuffer.dispose();
-      _aboveBuffer.dispose();
-    }
     if (recentBrush != null) {
       _brushes = _brushes.withRecentBrush(recentBrush);
       _brushVersion++;
@@ -1465,6 +1427,18 @@ class DrawingController extends ChangeNotifier {
       return;
     }
 
+    if (LiveStroke.supports(active.brush.tool) &&
+        active.live.paint(
+          canvas,
+          scale: _viewport.scale,
+          rotation: _viewport.rotation,
+          dpr: devicePixelRatio,
+          origin: _viewport.origin,
+          viewSize: _viewport.viewSize,
+          docBounds: _document.bounds,
+        )) {
+      return;
+    }
     for (final lane in lanes) {
       StrokeRenderer.paintLive(
         canvas,
@@ -1534,17 +1508,20 @@ class DrawingController extends ChangeNotifier {
     if (items.every((item) => images.isSettled(item.asset.hash))) return;
     await images.load(items);
     if (_disposed) return;
-    _disposeCaches();
+    _disposeLayerCaches();
+    _tiles.markAllStale();
     _syncCaches();
     canvasTick.ping();
     notifyListeners();
   }
 
   void _disposeCaches() {
-    _tileRebakeTimer?.cancel();
-    _tileRebakeTimer = null;
-    _invalidateGroupBuffers();
-    _tiles.clearAll();
+    _tiles.clear();
+    _tiledVersion = -1;
+    _disposeLayerCaches();
+  }
+
+  void _disposeLayerCaches() {
     for (final cache in _caches.values) {
       cache.dispose();
     }
@@ -1685,7 +1662,6 @@ class DrawingController extends ChangeNotifier {
 
   static const int _kGestureProxyMinStrokes = 64;
   static const int _kGestureProxyMinPoints = 6000;
-  static const double _kTileBakeBudgetMs = 12.0;
 
   bool _isGestureProxyLayer(_LayerCache cache) =>
       cache.strokeCount >= _kGestureProxyMinStrokes ||
@@ -1694,741 +1670,156 @@ class DrawingController extends ChangeNotifier {
   bool get _isDocumentHeavyForTiles {
     if (_docStatsVersion == _documentVersion) return _docIsHeavyForTiles;
     _docStatsVersion = _documentVersion;
-    var strokes = 0;
-    var points = 0;
-    for (final layer in _document.layers) {
-      strokes += layer.strokes.length;
-      for (final s in layer.strokes) {
-        points += s.points.length;
-      }
-    }
-    _docIsHeavyForTiles =
-        strokes >= _kGestureProxyMinStrokes ||
-        points >= _kGestureProxyMinPoints;
-    return _docIsHeavyForTiles;
+    return _docIsHeavyForTiles = DocumentRenderer.isHeavy(_document);
   }
 
   bool get _usesTileCache => _budget.cachedCompositing || _isDocumentHeavyForTiles;
 
-  bool _isFirstVisibleLayer(SketchLayer layer) {
-    for (final candidate in _document.layers) {
-      if (candidate.visible && candidate.opacity > 0.001) {
-        return candidate.id == layer.id;
-      }
-    }
-    return false;
-  }
-
-  LayerTileState _ensureTileState(SketchLayer layer) {
-    final state = _tiles.stateFor(layer.id);
-    if (!identical(state.bakedRef, layer.strokes)) {
-      _tiles.clearLayer(layer.id);
-      state.bakedRef = layer.strokes;
-      state.bakedCount = layer.strokes.length;
-    }
-    return state;
-  }
-
-  /// Returns layer IDs that are currently handled by static group buffers
-  /// (`_belowBuffer` / `_aboveBuffer`) and therefore do not need per-layer tile
-  /// re-baking during progressive zoom settle.
-  Set<String> _groupedLayerIds() {
-    final visible = <SketchLayer>[
-      for (final l in _document.layers)
-        if (l.visible && l.opacity > 0.001) l,
-    ];
-    if (visible.length < 3) return const {};
-    final activeIdx = visible.indexWhere(
-      (l) => l.id == _document.activeLayerId,
-    );
-    if (activeIdx < 0) return const {};
-    final below = visible.sublist(0, activeIdx);
-    final above = visible.sublist(activeIdx + 1);
-    final ids = <String>{};
-    if (below.length >= 2 &&
-        (_document.background.transparent ||
-            below.every((l) => l.blendMode == LayerBlendMode.normal))) {
-      for (final l in below) {
-        ids.add(l.id);
-      }
-    }
-    if (above.length >= 2 &&
-        above.every((l) => l.blendMode == LayerBlendMode.normal)) {
-      for (final l in above) {
-        ids.add(l.id);
-      }
-    }
-    return ids;
-  }
-
-  /// Incrementally bakes visible missing tiles across layers within a frame
-  /// time budget so zoom settle does not stall the UI thread.
-  void _pumpProgressiveTileRebake() {
-    if (_disposed || _viewMoving || _viewport.viewSize.isEmpty) return;
-    if (!_usesTileCache) return;
-
-    final liveIds = {for (final l in _document.layers) l.id};
-    _tiles.syncLayerIds(liveIds);
-
-    final groupedIds = _groupedLayerIds();
-    final sw = Stopwatch()..start();
-    final ordered = <SketchLayer>[
-      if (activeLayer != null &&
-          activeLayer!.visible &&
-          activeLayer!.opacity > 0.001)
-        activeLayer!,
-      for (final layer in _document.layers)
-        if (layer.visible &&
-            layer.opacity > 0.001 &&
-            layer.id != _document.activeLayerId &&
-            !groupedIds.contains(layer.id))
-          layer,
-    ];
-
-    var bakedAny = false;
-    var hasMore = false;
-    final dpr = devicePixelRatio;
-
-    for (final layer in ordered) {
-      if (layer.strokes.isEmpty) continue;
-      final state = _ensureTileState(layer);
-      final grid = _tiles.ensureCurrentGrid(
-        state,
-        scale: _viewport.scale,
-        rotation: _viewport.rotation,
-        dpr: dpr,
-        origin: _viewport.origin,
-      );
-      final range = grid.visibleRange(
-        viewSize: _viewport.viewSize,
-        curOrigin: _viewport.origin,
-        docBounds: _document.bounds,
-      );
-      if (range.isEmpty) continue;
-
-      final missing = <TileCoord>[];
-      for (var ty = range.minTy; ty <= range.maxTy; ty++) {
-        for (var tx = range.minTx; tx <= range.maxTx; tx++) {
-          final coord = TileCoord(tx, ty);
-          if (_tiles.getTile(grid, coord) == null) missing.add(coord);
-        }
-      }
-      if (missing.isEmpty) {
-        _tiles.releaseFallback(state);
-        continue;
-      }
-
-      for (final coord in missing) {
-        if (bakedAny && sw.elapsedMicroseconds / 1000.0 >= _kTileBakeBudgetMs) {
-          hasMore = true;
-          break;
-        }
-        final img = _tiles.bakeTile(
-          state,
-          grid,
-          coord,
-          layer.strokes,
-          docBounds: _document.bounds,
-          maxBytes: _effectiveTileBudgetBytes,
-        );
-        if (img == null) {
-          // Hard memory cap reached: stop allocating more tiles this tick.
-          break;
-        }
-        bakedAny = true;
-        if (kPerfDiagnostics) {
-          _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
-        }
-      }
-
-      var layerComplete = true;
-      for (var ty = range.minTy; ty <= range.maxTy && layerComplete; ty++) {
-        for (var tx = range.minTx; tx <= range.maxTx; tx++) {
-          if (_tiles.getTile(grid, TileCoord(tx, ty)) == null) {
-            layerComplete = false;
-            break;
-          }
-        }
-      }
-      if (layerComplete) {
-        _tiles.releaseFallback(state);
-      } else if (hasMore) {
-        break;
-      }
-    }
-
-    if (hasMore && !_disposed) {
-      _tileRebakeTimer?.cancel();
-      _tileRebakeTimer = Timer(
-        const Duration(milliseconds: 16),
-        _pumpProgressiveTileRebake,
-      );
-    } else {
-      _tileRebakeTimer = null;
-    }
-    if (bakedAny && !_disposed) {
-      canvasTick.ping();
-    }
-  }
-
-  /// Paints all visible layers in [viewSpace], using group composite buffers
-  /// for static layers below/above the active layer and a single gesture
-  /// composite during pan/zoom/rotate on multi-layer heavy documents.
-  void paintDocumentLayers(
-    ui.Canvas canvas, {
-    bool Function(ui.Canvas canvas, SketchLayer layer)? customLayerPainter,
-    bool allowGroupCache = true,
-  }) {
-    if (_viewport.viewSize.isEmpty) {
-      for (final layer in _document.layers) {
-        if (customLayerPainter != null && customLayerPainter(canvas, layer)) {
-          continue;
-        }
-        paintLayer(canvas, layer, viewSpace: true);
-      }
-      return;
-    }
-
-    _tiles.beginFrame();
-    final visibleLayers = <SketchLayer>[
-      for (final layer in _document.layers)
-        if (layer.visible && layer.opacity > 0.001) layer,
-    ];
-    if (visibleLayers.isEmpty) return;
-
-    final useMultiLayerCache =
-        allowGroupCache && _usesTileCache && visibleLayers.length >= 2;
-
-    if (useMultiLayerCache && _viewMoving) {
-      if (_tryPaintGestureComposite(canvas, visibleLayers)) return;
-    } else if (!_viewMoving) {
-      _gestureComposite.dispose();
-    }
-
-    final activeIdx = visibleLayers.indexWhere(
-      (l) => l.id == _document.activeLayerId,
-    );
-    final canUseGroupBuffers =
-        useMultiLayerCache && visibleLayers.length >= 3 && activeIdx >= 0;
-
-    _frameBakeStopwatch = Stopwatch()..start();
-    try {
-      if (!canUseGroupBuffers) {
-        for (final layer in visibleLayers) {
-          if (customLayerPainter != null && customLayerPainter(canvas, layer)) {
-            continue;
-          }
-          paintLayer(canvas, layer, viewSpace: true);
-        }
-        return;
-      }
-
-      final below = visibleLayers.sublist(0, activeIdx);
-      final active = visibleLayers[activeIdx];
-      final above = visibleLayers.sublist(activeIdx + 1);
-
-      final belowOk =
-          below.length >= 2 &&
-          (_document.background.transparent ||
-              below.every((l) => l.blendMode == LayerBlendMode.normal));
-      final aboveOk =
-          above.length >= 2 &&
-          above.every((l) => l.blendMode == LayerBlendMode.normal);
-
-      if (belowOk &&
-          _paintGroupBuffered(canvas, _belowBuffer, 'below', below)) {
-        // Painted from cached static below buffer.
-      } else {
-        if (!belowOk) _belowBuffer.dispose();
-        for (final layer in below) {
-          if (customLayerPainter != null && customLayerPainter(canvas, layer)) {
-            continue;
-          }
-          paintLayer(canvas, layer, viewSpace: true);
-        }
-      }
-
-      if (customLayerPainter == null || !customLayerPainter(canvas, active)) {
-        paintLayer(canvas, active, viewSpace: true);
-      }
-
-      if (aboveOk &&
-          _paintGroupBuffered(canvas, _aboveBuffer, 'above', above)) {
-        // Painted from cached static above buffer.
-      } else {
-        if (!aboveOk) _aboveBuffer.dispose();
-        for (final layer in above) {
-          if (customLayerPainter != null && customLayerPainter(canvas, layer)) {
-            continue;
-          }
-          paintLayer(canvas, layer, viewSpace: true);
-        }
-      }
-    } finally {
-      _frameBakeStopwatch = null;
-    }
-  }
-
-  bool _bufferCoversVisibleDoc(_ScreenLayerBuffer buffer, ui.Rect visibleDoc) {
-    if (buffer.image == null || visibleDoc.isEmpty) return false;
-    final covered = buffer.visibleDocRect;
-    const tol = 2.0;
-    return covered.left <= visibleDoc.left + tol &&
-        covered.top <= visibleDoc.top + tol &&
-        covered.right >= visibleDoc.right - tol &&
-        covered.bottom >= visibleDoc.bottom - tol;
-  }
-
-  void _drawBufferMapped(ui.Canvas canvas, _ScreenLayerBuffer buffer) {
-    final image = buffer.image!;
-    final w = image.width.toDouble();
-    final h = image.height.toDouble();
-    canvas
-      ..save()
-      ..scale(1 / buffer.scale)
-      ..rotate(-buffer.rotation)
-      ..translate(-buffer.origin.dx, -buffer.origin.dy)
-      ..drawImageRect(
-        image,
-        ui.Rect.fromLTWH(0, 0, w, h),
-        ui.Rect.fromLTWH(0, 0, w / buffer.dpr, h / buffer.dpr),
-        ui.Paint()..filterQuality = ui.FilterQuality.low,
-      )
-      ..restore();
-  }
-
-  bool _layerHasAllVisibleTiles(SketchLayer layer) {
-    if (layer.strokes.isEmpty) return false;
-    final state = _tiles.stateFor(layer.id);
-    if (!identical(state.bakedRef, layer.strokes)) return false;
-    final grid = state.current;
-    if (grid == null ||
-        !grid.matchesScaleAndRotation(
-          _viewport.scale,
-          _viewport.rotation,
-          devicePixelRatio,
-        )) {
-      return false;
-    }
-    final range = grid.visibleRange(
-      viewSize: _viewport.viewSize,
-      curOrigin: _viewport.origin,
-      docBounds: _document.bounds,
-    );
-    if (range.isEmpty) return false;
-    for (var ty = range.minTy; ty <= range.maxTy; ty++) {
-      for (var tx = range.minTx; tx <= range.maxTx; tx++) {
-        if (_tiles.getTile(grid, TileCoord(tx, ty)) == null) return false;
-      }
-    }
-    return true;
-  }
-
-  Object _groupBufferKey(String tag, List<SketchLayer> layers) => (
-    tag,
-    _viewport.origin,
-    _viewport.rotation,
-    _viewport.scale,
-    _viewport.viewSize,
-    devicePixelRatio,
-    Object.hashAll([
-      for (final l in layers)
-        (l.id, l.strokes, l.opacity, l.blendMode, l.visible, l.alphaLock),
-    ]),
+  TileView get _tileView => TileView(
+    scale: _viewport.scale,
+    rotation: _viewport.rotation,
+    dpr: devicePixelRatio,
+    origin: _viewport.origin,
+    size: _viewport.viewSize,
+    visibleDocRect: _viewport.visibleDocumentRect,
+    docBounds: _document.bounds,
+    overview: _viewport.overview,
+    moving: _viewMoving,
+    rescaling: _viewMoving && _viewRescaled,
+    drawing: isDrawing,
   );
 
-  bool _paintGroupBuffered(
-    ui.Canvas canvas,
-    _ScreenLayerBuffer buffer,
-    String tag,
-    List<SketchLayer> layers,
-  ) {
-    if (_viewMoving) return false;
-    final key = _groupBufferKey(tag, layers);
-    if (buffer.image != null && buffer.key == key) {
-      if (kPerfDiagnostics) {
-        _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
+  /// Splits the visible layers into what is drawn from common tiles: a layer
+  /// that changes often gets its own, still ones between them share a set.
+  List<TileSurface> _tileSurfaces(Set<String> external) {
+    final surfaces = <TileSurface>[];
+    var run = <SketchLayer>[];
+
+    void endRun() {
+      if (run.isEmpty) return;
+      final blends = run.any((l) => l.blendMode != LayerBlendMode.normal);
+      surfaces.add(
+        TileSurface(
+          run,
+          background:
+              blends && run.length > 1 && !_document.background.transparent
+              ? _document.background.color
+              : null,
+        ),
+      );
+      run = [];
+    }
+
+    for (final layer in _document.layers) {
+      if (!layer.visible || layer.opacity <= 0.001) continue;
+      final handled = external.contains(layer.id);
+      if (handled ||
+          layer.id == _document.activeLayerId ||
+          layer.id == _adjustedLayerId) {
+        endRun();
+        surfaces.add(TileSurface([layer], external: handled));
+        continue;
       }
-      _drawBufferMapped(canvas, buffer);
-      return true;
-    }
-    buffer.dispose();
-
-    // Defer building the group buffer while a progressive zoom re-bake is still
-    // in flight so we don't snapshot mid-transition fallback tiles.
-    if (_tileRebakeTimer != null) return false;
-
-    final dpr = devicePixelRatio;
-    final size = _viewport.viewSize;
-    final width = (size.width * dpr).ceil();
-    final height = (size.height * dpr).ceil();
-    final bytes = width * height * 4;
-    if (_groupBufferBytes + bytes > _budget.maxTileCacheBytes ~/ 2) {
-      return false;
-    }
-
-    final visibleDoc = _document.bounds.intersect(
-      _viewport.visibleDocumentRect,
-    );
-    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
-    final recorder = ui.PictureRecorder();
-    final recCanvas = ui.Canvas(recorder);
-    _applyViewTransform(recCanvas, dpr);
-    recCanvas.clipRect(_document.bounds);
-    for (final layer in layers) {
       if (layer.strokes.isEmpty) continue;
-      if (_layerHasAllVisibleTiles(layer)) {
-        final grid = _tiles.stateFor(layer.id).current!;
-        final range = grid.visibleRange(
-          viewSize: size,
-          curOrigin: _viewport.origin,
-          docBounds: _document.bounds,
-        );
-        _tiles.drawGridFast(
-          recCanvas,
-          grid,
-          range: range,
-          curScale: _viewport.scale,
-          curRot: _viewport.rotation,
-          curOrigin: _viewport.origin,
-          paint: DocumentRenderer.compositePaint(layer),
-        );
-      } else {
-        DocumentRenderer.paintLayer(
-          recCanvas,
-          layer,
-          bounds: _document.bounds,
-          paintContent: (c, l) => _paintStrokesCulled(c, l.strokes, visibleDoc),
-        );
+      // Other blend modes need what is below them, which only the bottom group
+      // can hold completely.
+      if (layer.blendMode != LayerBlendMode.normal && surfaces.isNotEmpty) {
+        endRun();
+        surfaces.add(TileSurface([layer]));
+        continue;
       }
+      run.add(layer);
     }
-    final picture = recorder.endRecording();
-    buffer.image = picture.toImageSync(width, height);
-    if (kPerfDiagnostics) RenderCounters.composites++;
-    buffer.key = key;
-    buffer.origin = _viewport.origin;
-    buffer.scale = _viewport.scale;
-    buffer.rotation = _viewport.rotation;
-    buffer.dpr = dpr;
-    buffer.visibleDocRect = visibleDoc;
-    picture.dispose();
-    if (kPerfDiagnostics && sw != null) {
-      sw.stop();
-      _perf?.recordSnapshotBuild(sw.elapsedMicroseconds / 1000.0);
-      _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: false);
-    }
-    _drawBufferMapped(canvas, buffer);
-    return true;
+    endRun();
+    return surfaces;
   }
 
-  bool _tryPaintGestureComposite(
-    ui.Canvas canvas,
-    List<SketchLayer> visibleLayers,
-  ) {
-    final visibleDoc = _document.bounds.intersect(
-      _viewport.visibleDocumentRect,
-    );
-    if (_gestureComposite.image != null &&
-        _gestureComposite.key == _documentVersion &&
-        _bufferCoversVisibleDoc(_gestureComposite, visibleDoc)) {
-      if (kPerfDiagnostics) {
-        _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
-      }
-      _drawBufferMapped(canvas, _gestureComposite);
-      return true;
-    }
-    _gestureComposite.dispose();
+  Set<String> _externalLayers = const {};
 
-    final dpr = devicePixelRatio;
-    final size = _viewport.viewSize;
-    final width = (size.width * dpr).ceil();
-    final height = (size.height * dpr).ceil();
-    final bytes = width * height * 4;
-    if (_groupBufferBytes + bytes > _budget.maxTileCacheBytes ~/ 2) {
-      return false;
-    }
-
-    final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
-    final recorder = ui.PictureRecorder();
-    final recCanvas = ui.Canvas(recorder);
-    _applyViewTransform(recCanvas, dpr);
-    recCanvas.clipRect(_document.bounds);
-    final needsBg =
-        !_document.background.transparent &&
-        visibleLayers.any((l) => l.blendMode != LayerBlendMode.normal);
-    if (needsBg) {
-      recCanvas.drawRect(
-        _document.bounds,
-        ui.Paint()..color = _document.background.color,
-      );
-    }
-
-    final activeIdx = visibleLayers.indexWhere(
-      (l) => l.id == _document.activeLayerId,
-    );
-    final useBelow =
-        activeIdx >= 2 &&
-        _belowBuffer.image != null &&
-        _bufferCoversVisibleDoc(_belowBuffer, visibleDoc) &&
-        (_document.background.transparent ||
-            visibleLayers
-                .sublist(0, activeIdx)
-                .every((l) => l.blendMode == LayerBlendMode.normal));
-    final useAbove =
-        activeIdx >= 0 &&
-        visibleLayers.length - 1 - activeIdx >= 2 &&
-        _aboveBuffer.image != null &&
-        _bufferCoversVisibleDoc(_aboveBuffer, visibleDoc) &&
-        visibleLayers
-            .sublist(activeIdx + 1)
-            .every((l) => l.blendMode == LayerBlendMode.normal);
-
-    if (useBelow) {
-      _drawBufferMapped(recCanvas, _belowBuffer);
-    } else {
-      final end = activeIdx >= 0 ? activeIdx : visibleLayers.length;
-      for (var i = 0; i < end; i++) {
-        _paintLayerTiled(recCanvas, visibleLayers[i]);
-      }
-    }
-    if (activeIdx >= 0) {
-      _paintLayerTiled(recCanvas, visibleLayers[activeIdx]);
-      if (useAbove) {
-        _drawBufferMapped(recCanvas, _aboveBuffer);
-      } else {
-        for (var i = activeIdx + 1; i < visibleLayers.length; i++) {
-          _paintLayerTiled(recCanvas, visibleLayers[i]);
+  /// Paints all visible layers onto a canvas with the view transform.
+  ///
+  /// [layerPainter] draws the layers in [externalLayers], which are being
+  /// transformed, instead of the controller.
+  void paintDocumentLayers(
+    ui.Canvas canvas, {
+    void Function(ui.Canvas canvas, SketchLayer layer)? layerPainter,
+    Set<String> externalLayers = const {},
+  }) {
+    if (_viewport.viewSize.isEmpty || !_usesTileCache) {
+      for (final layer in _document.layers) {
+        if (externalLayers.contains(layer.id)) {
+          layerPainter?.call(canvas, layer);
+        } else {
+          paintLayer(canvas, layer, viewSpace: true);
         }
       }
+      return;
     }
-    final picture = recorder.endRecording();
-    _gestureComposite.image = picture.toImageSync(width, height);
-    if (kPerfDiagnostics) RenderCounters.composites++;
-    _gestureComposite.key = _documentVersion;
-    _gestureComposite.origin = _viewport.origin;
-    _gestureComposite.scale = _viewport.scale;
-    _gestureComposite.rotation = _viewport.rotation;
-    _gestureComposite.dpr = dpr;
-    _gestureComposite.visibleDocRect = visibleDoc;
-    picture.dispose();
-    if (kPerfDiagnostics && sw != null) {
-      sw.stop();
-      _perf?.recordSnapshotBuild(sw.elapsedMicroseconds / 1000.0);
+
+    _tiles.view = _tileView;
+    if (_tiledVersion != _documentVersion ||
+        !setEquals(_externalLayers, externalLayers)) {
+      _externalLayers = {...externalLayers};
+      _tiles.setSurfaces(_tileSurfaces(externalLayers), _document.layers);
+      _tiledVersion = _documentVersion;
     }
-    _drawBufferMapped(canvas, _gestureComposite);
-    return true;
+    _tiles.bakeVisible();
+
+    var strokePending = isDrawing && activeLayerVisible;
+    for (final surface in _tiles.surfaces) {
+      if (surface.external) {
+        layerPainter?.call(canvas, surface.layers.single);
+        continue;
+      }
+      final hasStroke =
+          strokePending && surface.contains(_document.activeLayerId);
+      _paintSurface(canvas, surface, hasStroke: hasStroke);
+      if (hasStroke) strokePending = false;
+    }
+    // Its layer has been added a moment ago and has no tiles yet.
+    if (strokePending) paintActiveStroke(canvas);
+    _tiles.schedule();
   }
 
-  /// Renders [layer] in `viewSpace` using 512x512 screen-resolution tiles.
   void _paintLayerTiled(ui.Canvas canvas, SketchLayer layer) {
-    if (_frameBakeStopwatch == null && _isFirstVisibleLayer(layer)) {
-      _tiles.beginFrame();
-    }
-    final isActive = layer.id == _document.activeLayerId;
-    final hasActiveStroke = isActive && isDrawing;
-    final state = _ensureTileState(layer);
-
-    if (layer.strokes.isEmpty) {
-      if (kPerfDiagnostics) {
-        _perf?.recordLayerPath(DebugRenderPath.tiles, cacheHit: true);
-      }
-      if (hasActiveStroke) {
-        final isolatesStroke =
-            layer.alphaLock || _active?.brush.tool == EditorTool.eraser;
-        final needsSaveLayer =
-            isolatesStroke ||
-            layer.opacity < 0.999 ||
-            layer.blendMode != LayerBlendMode.normal ||
-            layer.needsIsolation;
-        if (needsSaveLayer) {
-          canvas.saveLayer(
-            _document.bounds,
-            DocumentRenderer.compositePaint(layer),
-          );
-        }
-        paintActiveStroke(canvas);
-        if (needsSaveLayer) canvas.restore();
-      }
-      return;
-    }
-
-    final grid = _tiles.ensureCurrentGrid(
-      state,
-      scale: _viewport.scale,
-      rotation: _viewport.rotation,
-      dpr: devicePixelRatio,
-      origin: _viewport.origin,
+    _tiles.view = _tileView;
+    final surface = _tiles.add(TileSurface([layer]));
+    _tiledVersion = _documentVersion;
+    _tiles.bakeVisible();
+    _paintSurface(
+      canvas,
+      surface,
+      hasStroke: isDrawing && layer.id == _document.activeLayerId,
     );
-    final range = grid.visibleRange(
-      viewSize: _viewport.viewSize,
-      curOrigin: _viewport.origin,
-      docBounds: _document.bounds,
-    );
-    if (range.isEmpty) {
-      if (hasActiveStroke) {
-        paintActiveStroke(canvas);
-      }
-      return;
-    }
-
-    final missing = <TileCoord>[];
-    for (var ty = range.minTy; ty <= range.maxTy; ty++) {
-      for (var tx = range.minTx; tx <= range.maxTx; tx++) {
-        final coord = TileCoord(tx, ty);
-        if (_tiles.getTile(grid, coord) == null) missing.add(coord);
-      }
-    }
-
-    // While panning, a tile that scrolls into view is baked once; replaying
-    // its strokes on every frame of the gesture costs the same each time.
-    if ((!_viewMoving || !_viewRescaled) && missing.isNotEmpty) {
-      final sw = _frameBakeStopwatch ?? (Stopwatch()..start());
-      final remaining = <TileCoord>[];
-      var bakedHere = 0;
-      for (var i = 0; i < missing.length; i++) {
-        // Keep per-frame tile bake within budget unless this is a single-layer
-        // small viewport (<= 4 tiles) with no fallback yet.
-        final allowFinishSmall =
-            _frameBakeStopwatch == null &&
-            missing.length <= 4 &&
-            !state.hasFallback;
-        final overBudget =
-            (bakedHere > 0 || _frameBakeStopwatch != null) &&
-            !allowFinishSmall &&
-            sw.elapsedMicroseconds / 1000.0 >= _kTileBakeBudgetMs;
-        if (overBudget) {
-          remaining.addAll(missing.sublist(i));
-          break;
-        }
-        final img = _tiles.bakeTile(
-          state,
-          grid,
-          missing[i],
-          layer.strokes,
-          docBounds: _document.bounds,
-          maxBytes: _effectiveTileBudgetBytes,
-          keepRecent: _viewMoving,
-        );
-        if (img == null) {
-          remaining.addAll(missing.sublist(i));
-          break;
-        }
-        bakedHere++;
-      }
-      if (kPerfDiagnostics && bakedHere > 0) {
-        _perf?.recordBake(sw.elapsedMicroseconds / 1000.0);
-      }
-      missing
-        ..clear()
-        ..addAll(remaining);
-      if (missing.isEmpty) {
-        _tiles.releaseFallback(state);
-      } else if (_tileRebakeTimer == null && !_disposed) {
-        _tileRebakeTimer = Timer(
-          const Duration(milliseconds: 16),
-          _pumpProgressiveTileRebake,
-        );
-      }
-    } else if (missing.isEmpty) {
-      _tiles.releaseFallback(state);
-    }
-
-    if (kPerfDiagnostics) {
-      _perf?.recordLayerPath(
-        DebugRenderPath.tiles,
-        cacheHit: missing.isEmpty,
-      );
-    }
-
-    final isolatesStroke =
-        hasActiveStroke &&
-        (layer.alphaLock || _active?.brush.tool == EditorTool.eraser);
-    // Baked tiles already contain any prior eraser alpha; saveLayer is only
-    // needed when an active stroke requires isolation or when layer opacity /
-    // non-normal blendMode cannot be folded into a single tile draw.
-    final needsSaveLayer =
-        isolatesStroke ||
-        ((hasActiveStroke || missing.isNotEmpty) &&
-            (layer.opacity < 0.999 ||
-                layer.blendMode != LayerBlendMode.normal ||
-                layer.needsIsolation));
-
-    if (needsSaveLayer) {
-      canvas.saveLayer(
-        _document.bounds,
-        DocumentRenderer.compositePaint(layer),
-      );
-    }
-
-    final tilePaint = needsSaveLayer
-        ? ui.Paint()
-        : DocumentRenderer.compositePaint(layer);
-
-    if (missing.length < range.count) {
-      _tiles.drawGridFast(
-        canvas,
-        grid,
-        range: range,
-        curScale: _viewport.scale,
-        curRot: _viewport.rotation,
-        curOrigin: _viewport.origin,
-        paint: tilePaint,
-      );
-    }
-
-    if (missing.isNotEmpty) {
-      _drawMissingTilesFallback(
-        canvas,
-        grid,
-        missing,
-        state,
-        layer.strokes,
-        tilePaint,
-      );
-    }
-
-    if (hasActiveStroke) paintActiveStroke(canvas);
-    if (needsSaveLayer) canvas.restore();
+    _tiles.schedule();
   }
 
-  void _drawMissingTilesFallback(
+  void _paintSurface(
     ui.Canvas canvas,
-    TileGrid grid,
-    List<TileCoord> missing,
-    LayerTileState state,
-    List<Stroke> strokes,
-    ui.Paint paint,
-  ) {
-    final fallback = state.fallback;
-    // Fast whole-layer fallback when zero tiles exist in current grid.
-    if (fallback != null && !fallback.isEmpty && grid.isEmpty) {
-      _tiles.drawGridProxy(canvas, fallback, paint: paint);
+    TileSurface surface, {
+    required bool hasStroke,
+  }) {
+    if (kPerfDiagnostics) {
+      _perf?.recordLayerPath(DebugRenderPath.tiles, cacheHit: true);
+    }
+    final paint = surface.paint;
+    if (!hasStroke) {
+      _tiles.draw(canvas, surface, paint);
       return;
     }
-
-    for (final coord in missing) {
-      final logicalRect = grid.tileLogicalScreenRect(
-        coord.tx,
-        coord.ty,
-        _viewport.origin,
-      );
-      canvas
-        ..save()
-        ..scale(1 / _viewport.scale)
-        ..rotate(-_viewport.rotation)
-        ..translate(-_viewport.origin.dx, -_viewport.origin.dy)
-        ..clipRect(logicalRect)
-        ..translate(_viewport.origin.dx, _viewport.origin.dy)
-        ..rotate(_viewport.rotation)
-        ..scale(_viewport.scale);
-      if (fallback != null && !fallback.isEmpty) {
-        _tiles.drawGridProxy(canvas, fallback, paint: paint);
-      } else {
-        final docRect = grid.tileDocBounds(coord.tx, coord.ty);
-        _paintStrokesCulled(canvas, strokes, docRect);
-      }
-      canvas.restore();
-    }
+    final layer = surface.layers.length == 1 ? surface.layers.single : null;
+    // The tiles hold the finished alpha of the layer. Only a stroke that
+    // blends with it, or a layer that is composited as a whole, needs a group.
+    final grouped =
+        (activeLayer?.alphaLock ?? false) ||
+        _active?.brush.tool == EditorTool.eraser ||
+        (layer != null &&
+            (layer.opacity < 0.999 ||
+                layer.blendMode != LayerBlendMode.normal));
+    if (grouped) canvas.saveLayer(_document.bounds, paint);
+    _tiles.draw(canvas, surface, grouped ? ui.Paint() : paint);
+    paintActiveStroke(canvas);
+    if (grouped) canvas.restore();
   }
 
   Object _currentScreenViewKey() => (
@@ -2991,7 +2382,10 @@ class DrawingController extends ChangeNotifier {
 
   void _syncCaches() {
     final liveIds = {for (final layer in _document.layers) layer.id};
-    _tiles.syncLayerIds(liveIds);
+    if (!_usesTileCache) {
+      _tiles.clear();
+      _tiledVersion = -1;
+    }
 
     for (final layer in _document.layers) {
       if (!_usesTileCache) {
@@ -3179,6 +2573,7 @@ class DrawingController extends ChangeNotifier {
     if (layer == null) return;
     final next = opacity.clamp(0.0, 1.0).toDouble();
     if ((layer.opacity - next).abs() < 0.0001) return;
+    _adjustedLayerId = id;
     if (!recordHistory) {
       _beginInteractivePreview();
       _scheduleQualityRefresh();
@@ -3502,9 +2897,7 @@ class DrawingController extends ChangeNotifier {
     RasterImageCache.main.clear();
     _active?.dispose();
     _qualityRefreshTimer?.cancel();
-    _tileRebakeTimer?.cancel();
-    _invalidateGroupBuffers();
-    _tiles.clearAll();
+    _tiles.dispose();
     for (final cache in _caches.values) {
       cache.dispose();
     }

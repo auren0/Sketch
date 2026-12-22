@@ -42,11 +42,14 @@ SketchDocument _document(List<Stroke> strokes) {
 }
 
 /// Paints like the editor does, into the physical pixels of the view.
+///
+/// With [samples] every pixel is the average of that many squared.
 Future<List<int>> _screen(
   DrawingController controller,
-  void Function(Canvas) content,
-) async {
-  final dpr = controller.devicePixelRatio;
+  void Function(Canvas) content, {
+  int samples = 1,
+}) async {
+  final dpr = controller.devicePixelRatio * samples;
   final viewport = controller.viewport;
   final recorder = PictureRecorder();
   final canvas = Canvas(recorder)
@@ -62,13 +65,24 @@ Future<List<int>> _screen(
     (_view.height * dpr).round(),
   );
   final data = (await image.toByteData())!;
-  final width = image.width;
+  final width = image.width ~/ samples;
+  final height = image.height ~/ samples;
   image.dispose();
   // The red channel, with the row length in front.
-  return [
-    width,
-    for (var i = 0; i < data.lengthInBytes; i += 4) data.getUint8(i),
-  ];
+  final result = [width];
+  for (var y = 0; y < height; y++) {
+    for (var x = 0; x < width; x++) {
+      var sum = 0;
+      for (var sy = 0; sy < samples; sy++) {
+        final row = (y * samples + sy) * width * samples;
+        for (var sx = 0; sx < samples; sx++) {
+          sum += data.getUint8((row + x * samples + sx) * 4);
+        }
+      }
+      result.add((sum / (samples * samples)).round());
+    }
+  }
+  return result;
 }
 
 /// High-frequency energy: the sum of squared steps between neighbours.
@@ -82,22 +96,60 @@ double _energy(List<int> image) {
   return sum;
 }
 
+/// Lets the editor finish the tiles it bakes between the frames.
+Future<void> _bake(DrawingController controller) async {
+  for (var frame = 0; frame < 2000; frame++) {
+    await _screen(controller, (canvas) {
+      for (final layer in controller.document.layers) {
+        controller.paintLayer(canvas, layer, viewSpace: true);
+      }
+    });
+    if (controller.isViewSettled) return;
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+  fail('the view does not settle');
+}
+
 Future<double> _sharpness(DrawingController controller) async {
   final shown = await _screen(controller, (canvas) {
     for (final layer in controller.document.layers) {
       controller.paintLayer(canvas, layer, viewSpace: true);
     }
   });
-  final direct = await _screen(controller, (canvas) {
-    for (final layer in controller.document.layers) {
-      canvas.saveLayer(controller.document.bounds, Paint());
-      for (final stroke in layer.strokes) {
-        StrokeRenderer.paint(canvas, stroke);
+  return _energy(shown) / await _exactEnergy(controller);
+}
+
+(Object, double)? _lastExact;
+
+/// Sharpness of the vectors with edges of exact coverage. At one sample per
+/// pixel the paths themselves are too heavy, which passes for sharpness.
+Future<double> _exactEnergy(DrawingController controller) async {
+  final viewport = controller.viewport;
+  final view = (
+    controller.document,
+    controller.devicePixelRatio,
+    viewport.origin,
+    viewport.scale,
+    viewport.rotation,
+  );
+  final last = _lastExact;
+  if (last != null && last.$1 == view) return last.$2;
+  final direct = await _screen(
+    controller,
+    samples: controller.devicePixelRatio > 2 ? 3 : 4,
+    (canvas) {
+      for (final layer in controller.document.layers) {
+        canvas.saveLayer(controller.document.bounds, Paint());
+        for (final stroke in layer.strokes) {
+          StrokeRenderer.paint(canvas, stroke);
+        }
+        canvas.restore();
       }
-      canvas.restore();
-    }
-  });
-  return _energy(shown) / _energy(direct);
+    },
+  );
+  final energy = _energy(direct);
+  _lastExact = (view, energy);
+  return energy;
 }
 
 Future<void> _settle() =>
@@ -147,11 +199,13 @@ void main() {
               rotation: rotation,
             );
             await _settle();
+            await _bake(controller);
             results['settled $key'] = await _sharpness(controller);
             _startStroke(controller);
             results['drawing $key'] = await _sharpness(controller);
             controller.cancelStroke();
             await _settle();
+            await _bake(controller);
             results['after $key'] = await _sharpness(controller);
           }
         }
@@ -172,6 +226,61 @@ void main() {
       );
     });
   }
+
+  test('a panned drawing stays sharp at any pixel ratio', () async {
+    final lines = _lines(70, 20);
+    for (final dpr in [1.0, 1.25, 1.5, 1.75, 2.0]) {
+      for (final zoom in [1.0, 2.0]) {
+        final controller = _open(lines, dpr: dpr, zoom: zoom);
+        await _settle();
+        await _bake(controller);
+        for (final pan in const [
+          Offset(1, 1),
+          Offset(2, 2),
+          Offset(3.3, 1.7),
+          Offset(-0.4, 0.3),
+        ]) {
+          controller.panBy(pan);
+          expect(
+            await _sharpness(controller),
+            greaterThan(0.95),
+            reason: 'moving, dpr $dpr zoom $zoom pan $pan',
+          );
+          await _settle();
+          await _bake(controller);
+          expect(
+            await _sharpness(controller),
+            greaterThan(0.95),
+            reason: 'dpr $dpr zoom $zoom pan $pan',
+          );
+        }
+      }
+    }
+  });
+
+  test('aligning to pixels loses nothing of slow panning', () async {
+    final controller = _open(_lines(70, 20), dpr: 1.25, zoom: 1);
+    await _settle();
+    await _bake(controller);
+    final start = controller.viewport.origin;
+    for (var i = 0; i < 100; i++) {
+      controller.panBy(const Offset(0.13, -0.07));
+    }
+    final moved = controller.viewport.origin - start;
+    expect((moved - const Offset(13, -7)).distance, lessThan(0.6));
+
+    // The point under the pen is the one that is drawn there.
+    const point = Offset(70, 90);
+    final viewport = controller.viewport;
+    expect(
+      (viewport.toScreen(viewport.toDocument(point)) - point).distance,
+      lessThan(1e-9),
+    );
+    // Zooming holds on to the point that is seen under the fingers.
+    final held = viewport.toDocument(point);
+    controller.zoomAt(point, 1.3);
+    expect((viewport.toDocument(point) - held).distance, lessThan(1e-9));
+  });
 
   test('screen snapshots composite like the vectors', () async {
     final blank = _document(_lines(12, 20));

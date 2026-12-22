@@ -100,7 +100,13 @@ class _Phase {
         '${sorted.last.toStringAsFixed(1)}';
   }
 
+  /// How long the phase took.
+  Duration length = Duration.zero;
+
   String format() {
+    // Timings of the phase before may arrive late, and then the wait between
+    // the two is among the intervals.
+    interval.removeWhere((ms) => ms > length.inMilliseconds + 1);
     final jank = interval.where((ms) => ms > 1000 / 60 + 0.5).length;
     final bad = interval.where((ms) => ms > 50).length;
     return '${name.padRight(26)} n=${build.length} '
@@ -321,7 +327,9 @@ class StressRunner {
       SchedulerBinding.instance.scheduleFrame();
       await SchedulerBinding.instance.endOfFrame;
     }
-    phase.details = ' wall=${clock.elapsedMilliseconds}ms';
+    phase
+      ..length = clock.elapsed
+      ..details = ' wall=${clock.elapsedMilliseconds}ms';
     _finish(phase..frames = done);
   }
 
@@ -341,7 +349,9 @@ class StressRunner {
     // The last bake is only queued by then; this frame comes after it.
     SchedulerBinding.instance.scheduleFrame();
     await SchedulerBinding.instance.endOfFrame;
-    phase.details = ' ready=${clock.elapsedMilliseconds}ms';
+    phase
+      ..length = clock.elapsed
+      ..details = ' ready=${clock.elapsedMilliseconds}ms';
     _finish(phase);
     await _flush(silent: name == null);
   }
@@ -362,7 +372,6 @@ class StressRunner {
         ' | strokes=$painted '
         'tiles=${RenderCounters.tilesBaked}(${RenderCounters.tileStrokes}str) '
         'tiles+=${RenderCounters.tilesIncremental} '
-        'composites=${RenderCounters.composites} '
         'saveLayers=${RenderCounters.strokeSaveLayers} '
         'cache=${(snapshot?.totalCacheBytes ?? 0) ~/ (1024 * 1024)}MB'
         '${memory > 0 ? ' rss=${memory}MB' : ''} '

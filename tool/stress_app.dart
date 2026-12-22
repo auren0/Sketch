@@ -7,8 +7,9 @@
 ///
 /// It first times single GPU operations (tile bakes per brush, candidate
 /// primitives), then runs the same test as the "Stress test" button of the
-/// PERF overlay. `--dart-define=STRESS_MICRO=false` skips the first part and
-/// `--dart-define=STRESS_EDITOR=false` the second.
+/// PERF overlay. `--dart-define=STRESS_MICRO=false` skips the first part,
+/// `--dart-define=STRESS_MEMORY_STROKES=0` the check that hundreds of long
+/// strokes fit into memory and `--dart-define=STRESS_EDITOR=false` the last.
 library;
 
 import 'dart:async';
@@ -24,15 +25,24 @@ import 'package:sketch/src/editor/perf_stress.dart';
 import 'package:sketch/src/models/brush.dart';
 import 'package:sketch/src/models/document.dart';
 import 'package:sketch/src/models/stroke.dart';
+import 'package:sketch/src/platform/device_memory.dart';
+import 'package:sketch/src/rendering/document_renderer.dart';
 import 'package:sketch/src/rendering/stroke_renderer.dart';
 import 'package:sketch/src/ui/drawing_page.dart';
 
 const bool _micro = bool.fromEnvironment('STRESS_MICRO', defaultValue: true);
 
-/// Strokes per tile. Skwasm runs out of memory with 300 long ones.
+/// Strokes per tile.
 const int _microMax = int.fromEnvironment(
   'STRESS_MICRO_MAX',
-  defaultValue: kIsWeb ? 30 : 300,
+  defaultValue: 300,
+);
+
+/// Long pencil strokes of the memory test. As paths they take some 2.7 MB each
+/// of the 2 GB that skwasm can use.
+const int _memoryStrokes = int.fromEnvironment(
+  'STRESS_MEMORY_STROKES',
+  defaultValue: 700,
 );
 const bool _editor = bool.fromEnvironment('STRESS_EDITOR', defaultValue: true);
 
@@ -59,6 +69,9 @@ Future<void> _run(DrawingController controller) async {
 
   try {
     if (_micro) await _runMicro(line);
+    StrokeRenderer.maxCacheBytes =
+        controller.renderBudget.maxGeometryCacheBytes;
+    if (_memoryStrokes > 0) await _runMemory(controller, line);
     if (_editor) report.write(await StressRunner(controller).run());
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final path = await savePerfReport('sketch_stress_$stamp.txt', '$report');
@@ -67,6 +80,59 @@ Future<void> _run(DrawingController controller) async {
     print('[Stress] failed: $error\n$stack');
   }
   print('[Stress] DONE');
+}
+
+/// Opens, exports, samples and previews a drawing of many long strokes.
+Future<void> _runMemory(
+  DrawingController controller,
+  void Function(String) line,
+) async {
+  final blank = SketchDocument.blank(name: 'Memory', width: 1920, height: 1080);
+  final document = blank.withLayer(
+    blank.layers.single.copyWith(
+      strokes: [
+        for (var i = 0; i < _memoryStrokes; i++) _stroke(EditorTool.pencil, i),
+      ],
+    ),
+  );
+  final clock = Stopwatch()..start();
+  final times = <String>[];
+  void lap(String name) {
+    times.add('$name=${clock.elapsedMilliseconds}ms');
+    clock.reset();
+  }
+
+  controller
+    ..loadDocument(document)
+    ..resetZoom();
+  do {
+    await Future<void>.delayed(const Duration(milliseconds: 4));
+  } while (!controller.isViewSettled);
+  lap('open');
+  final image = await DocumentRenderer.renderToImage(document, pixelRatio: 2);
+  await image.toByteData();
+  image.dispose();
+  lap('export 2x');
+  await DocumentRenderer.samplePixel(document, const Offset(200, 200));
+  lap('eyedropper');
+  final recorder = ui.PictureRecorder();
+  DocumentRenderer.paintPreview(
+    ui.Canvas(recorder),
+    document,
+    const Size(480, 270),
+  );
+  final picture = recorder.endRecording();
+  final preview = await picture.toImage(480, 270);
+  picture.dispose();
+  preview.dispose();
+  lap('preview');
+  line(
+    'MEMORY $_memoryStrokes long pencil strokes: ${times.join(' ')} '
+    'shapes=${StrokeRenderer.cacheBytes ~/ (1024 * 1024)}MB '
+    'tiles=${(controller.debugPerfSnapshot()?.totalCacheBytes ?? 0) ~/ (1024 * 1024)}MB '
+    'rss=${perfResidentBytes() ~/ (1024 * 1024)}MB '
+    'device=${(physicalMemoryBytes() ?? 0) ~/ (1024 * 1024)}MB',
+  );
 }
 
 const int _tile = 512;
@@ -91,10 +157,83 @@ Future<(double, double)> _measure(
     raster.add(watch.elapsedMicroseconds / 1000);
     image.dispose();
     picture.dispose();
+    // Impeller only gives its buffers back once a frame is presented.
+    WidgetsBinding.instance.scheduleFrame();
+    await WidgetsBinding.instance.endOfFrame;
   }
   record.sort();
   raster.sort();
   return (record[runs ~/ 2], raster[runs ~/ 2]);
+}
+
+/// Compares the edges of triangles and paths on this renderer with each other
+/// and with the average of 8x8 samples per pixel.
+Future<void> _reportEdges(void Function(String) line) async {
+  const side = 256;
+  const samples = 8;
+  Future<Uint8List> draw(
+    List<Stroke> strokes, {
+    double? pixelScale,
+    int factor = 1,
+  }) async {
+    final recorder = ui.PictureRecorder();
+    final canvas = ui.Canvas(recorder)..scale(factor.toDouble());
+    canvas.drawColor(const Color(0xFFFFFFFF), ui.BlendMode.src);
+    for (final stroke in strokes) {
+      StrokeRenderer.paint(canvas, stroke, pixelScale: pixelScale);
+    }
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(side * factor, side * factor);
+    picture.dispose();
+    final data = (await image.toByteData())!.buffer.asUint8List();
+    image.dispose();
+    return data;
+  }
+
+  String compare(Uint8List a, Uint8List b) {
+    var over = 0;
+    var sum = 0;
+    for (var i = 0; i < a.length; i += 4) {
+      final off = math.max(
+        (a[i] - b[i]).abs(),
+        math.max((a[i + 1] - b[i + 1]).abs(), (a[i + 2] - b[i + 2]).abs()),
+      );
+      sum += off;
+      if (off > 8) over++;
+    }
+    final pixels = a.length / 4;
+    return '${(over / pixels * 100).toStringAsFixed(2)}% '
+        'mean=${(sum / pixels).toStringAsFixed(2)}';
+  }
+
+  for (final tool in [EditorTool.ink, EditorTool.pencil]) {
+    for (final count in [1, 10]) {
+      final strokes = [
+        for (var i = 0; i < count; i++) _stroke(tool, i, opacity: 1),
+      ];
+      final mesh = await draw(strokes, pixelScale: 1);
+      final path = await draw(strokes);
+      final fine = await draw(strokes, factor: samples);
+      final exact = Uint8List(side * side * 4);
+      for (var i = 0; i < exact.length; i++) {
+        final x = i ~/ 4 % side;
+        final y = i ~/ 4 ~/ side;
+        var sum = 0;
+        for (var s = 0; s < samples * samples; s++) {
+          final row = y * samples + s ~/ samples;
+          final column = x * samples + s % samples;
+          sum += fine[(row * side * samples + column) * 4 + i % 4];
+        }
+        exact[i] = (sum / (samples * samples)).round();
+      }
+      line(
+        'EDGES ${tool.name} x$count pixels off by >8/255: '
+        'mesh-path ${compare(mesh, path)}, '
+        'mesh-exact ${compare(mesh, exact)}, '
+        'path-exact ${compare(path, exact)}',
+      );
+    }
+  }
 }
 
 Stroke _stroke(EditorTool tool, int index, {double? opacity}) {
@@ -128,39 +267,54 @@ Future<void> _runMicro(void Function(String) line) async {
     final (record, raster) = await _measure(paint, runs: runs);
     line(
       '${name.padRight(34)} ui=${record.toStringAsFixed(2)} '
-      'raster=${(raster - empty).toStringAsFixed(2)}',
+      'raster=${(raster - empty).toStringAsFixed(2)} '
+      'rss=${perfResidentBytes() ~/ (1024 * 1024)}MB',
     );
   }
 
-  for (final (tool, opacity) in [
-    (EditorTool.pencil, null),
+  await _reportEdges(line);
+  // Building paths again and again would measure something else and leave
+  // gigabytes behind for the garbage collector.
+  StrokeRenderer.maxCacheBytes = 1 << 32;
+
+  // Tiles are painted at a pixel scale, exports and thumbnails without one.
+  for (final (tool, pixelScale) in [
     (EditorTool.pencil, 1.0),
+    (EditorTool.pencil, null),
+    (EditorTool.ink, 1.0),
     (EditorTool.ink, null),
-    (EditorTool.marker, null),
-    (EditorTool.airbrush, null),
-    (EditorTool.eraser, null),
+    (EditorTool.marker, 1.0),
+    (EditorTool.airbrush, 1.0),
+    (EditorTool.eraser, 1.0),
   ]) {
-    for (final count in [1, 30, if (_microMax >= 300) 300]) {
+    // Hundreds of paths in one picture take a browser close to its limit.
+    final most = kIsWeb && pixelScale == null ? 30 : _microMax;
+    for (final count in [1, 30, if (most >= 300) 300]) {
       final strokes = [
-        for (var i = 0; i < count; i++) _stroke(tool, i, opacity: opacity),
+        for (var i = 0; i < count; i++) _stroke(tool, i),
       ];
       final watch = Stopwatch()..start();
       final recorder = ui.PictureRecorder();
-      StrokeRenderer.paint(ui.Canvas(recorder), strokes.first);
+      StrokeRenderer.paint(
+        ui.Canvas(recorder),
+        strokes.first,
+        pixelScale: pixelScale,
+      );
       recorder.endRecording().dispose();
       final cold = watch.elapsedMicroseconds / 1000;
-      final suffix = opacity == null ? '' : ' opaque';
+      final suffix = pixelScale == null ? ' as path' : '';
       await report(
         '${tool.name}$suffix x$count'
         '${count == 1 ? ' (cold geometry ${cold.toStringAsFixed(2)})' : ''}',
         (canvas) {
           for (final stroke in strokes) {
-            StrokeRenderer.paint(canvas, stroke);
+            StrokeRenderer.paint(canvas, stroke, pixelScale: pixelScale);
           }
         },
         runs: count == 300 ? 3 : 7,
       );
     }
+    StrokeRenderer.clearCache();
   }
 
   // Candidate primitives with the geometry of 30 ink strokes.

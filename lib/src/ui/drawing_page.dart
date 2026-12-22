@@ -547,6 +547,9 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
   }
 
   @override
+  void didHaveMemoryPressure() => controller.releaseMemory();
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
@@ -2902,8 +2905,8 @@ class _DocumentPainter extends CustomPainter {
     if (group) canvas.saveLayer(docRect, Paint());
     controller.paintDocumentLayers(
       canvas,
-      customLayerPainter: (c, l) => selection.paintLayer(c, l),
-      allowGroupCache: !selection.isPending,
+      layerPainter: selection.paintLayer,
+      externalLayers: selection.transformedLayers,
     );
     if (group) canvas.restore();
 

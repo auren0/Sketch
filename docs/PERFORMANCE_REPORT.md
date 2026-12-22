@@ -424,3 +424,52 @@ Multi-threaded skwasm needs a cross-origin isolated page. `firebase.json` sends
 `Cross-Origin-Embedder-Policy: credentialless`; any other host has to send them
 too. The report states whether they were in effect. A Google sign-in popup on
 the web, should it be added, will not work with this opener policy.
+
+## 15. Phase 2 stage 2 — live stroke, tile pyramid, meshes, memory (2026-12-22)
+
+`tool/stress_app.dart`, profile builds, same PC, 1264 px wide view, DPR 1.0.
+Web = skwasm, multi-threaded, headless Chrome. Frame times are ms avg/p95.
+
+| Phase | Windows before | Windows after | Web before | Web after |
+|---|---:|---:|---:|---:|
+| Long pencil stroke, second half | 132.7/168.6 | **3.3/6.5** | 107.6/138.1 | **3.2/3.7** (20 frames timed) |
+| Long ink stroke, second half | 59.8/86.4 | **3.3/5.3** | 37.6/46.6 | **3.8/8.5** |
+| Zoom out 4x→1x, 5 layers | 418.8/930.4 | **3.2/4.4** | 315.9/582.6 | **3.5/3.7** |
+| Zoom out 4x→1x, 10 layers | 449.9/759 | **3.3/5.2** | 523.9/798.8 | **3.3/3.6** |
+| Pan at 4x, 5 layers | 19.3/17.1 | **3.6/8.5** | 129.1/163.0 | **5.5/9.6** |
+| Open, 1/5/10 layers (total) | 2367/2176/1935 | **1291/1211/1234** | 1915/3390/2272 | **1147/1237/1382** |
+| Sharp at 4x, 1/5/10 layers (total) | 457/359/388 | 394/415/430 | 499/489/409 | 493/559/612 |
+| Sharp at 1x, 1/5/10 layers (total) | 1249/984/– | **161/164/163** | 957/2324/2133 | **186/170/176** |
+
+The Windows baseline never got below some 14 ms per frame that day, whatever it
+drew, so small Windows times are not comparable; the large ones are.
+
+- **Live stroke** (`live_stroke.dart`): the finished part collects in tiles, one
+  set per coat of paint; only the last points are drawn on every frame.
+- **Tile pyramid** (`tile_pyramid.dart`): tiles of the scales seen last plus an
+  overview of the whole canvas. Tiles are baked in slices whose size follows the
+  measured raster time, visible ones first. Stale tiles stay until replaced.
+- **Meshes** (`stroke_mesh.dart`): pencil, ink and eraser strokes are baked with
+  `drawVertices` and a one-pixel feather. 300 strokes into a tile on Windows:
+  pencil 913 → 55 ms, ink 386 → 24 ms. Paths remain for the live stroke and for
+  light documents on native platforms.
+- **Images that are not on screen** (export, eyedropper, fill, merge, previews)
+  use meshes on the web and for heavy documents (`DocumentRenderer.isHeavy`), as
+  the editor does.
+- **Mesh against path.** On a GPU, 1.6–1.8 % of the pixels around one stroke and
+  9–10 % around ten dense ones differ by more than 8/255. Compared with 8x8
+  samples per pixel the paths are further off (1.8 %) than the meshes (Windows
+  1.05 %, web 0.33 %). `stroke_mesh_test.dart` checks seams, spikes and steps at
+  4x.
+- **Skwasm `Aborted()`.** Its heap ends at 2 GB; cached paths took some 2.7 MB
+  per long pencil stroke, up to 1500 of them. Caches are now limited in bytes.
+  700 such strokes open, export and preview with a heap of 248 MB. Lazy images
+  must not nest either: they are rasterized recursively on a 64 KB stack
+  (`tile_image.dart`).
+- **Memory limits** follow the physical memory (`device_memory.dart`); tiles on
+  screen and the overview are always kept. Memory pressure drops the rest.
+- **Pixel alignment.** One logical pixel of panning at DPR 1.25 cost half to two
+  thirds of the sharpness. The view is now shown at the nearest whole physical
+  pixel of its tiles while the exact position is kept.
+- Impeller returns GPU buffers only when a frame is presented; benchmarks that
+  render images without frames pile up gigabytes.

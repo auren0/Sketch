@@ -8,7 +8,9 @@ import '../models/brush.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
 import '../models/text_item.dart';
+import 'byte_lru.dart';
 import 'raster_images.dart';
+import 'stroke_mesh.dart';
 
 /// Renders every brush engine from self-describing stroke data.
 ///
@@ -23,16 +25,21 @@ import 'raster_images.dart';
 const double _kDiscSpacingFactor = 0.3;
 const double _kMinDiscSpacing = 0.3;
 const int _kMaxDiscsPerSegment = 64;
-const int _kMaxGeometryCacheEntries = 1500;
+
+/// Memory a renderer needs for one disc of a path, measured with skwasm, whose
+/// heap ends at 2 GB.
+const int _kDiscBytes = 250;
 
 class _VariableShape {
   const _VariableShape({
     this.path,
+    this.discs = 0,
     this.singleCenter,
     this.singleRadius = 0,
   });
 
   final Path? path;
+  final int discs;
   final Offset? singleCenter;
   final double singleRadius;
 
@@ -71,6 +78,55 @@ class _ConstantShape {
   }
 }
 
+/// One coat of paint of a brush: a solid shape put down with one opacity.
+///
+/// Overlapping parts of a coat do not add up, so it can be painted in pieces
+/// as long as the opacity is applied to all of them together.
+class StrokeCoat {
+  const StrokeCoat(
+    this.color, {
+    this.widthOf,
+    this.width,
+    this.blendMode = BlendMode.srcOver,
+  });
+
+  /// Its alpha is the opacity of the coat.
+  final Color color;
+  final double Function(StrokePoint point)? widthOf;
+
+  /// Set instead of [widthOf] for brushes of constant width.
+  final double? width;
+  final BlendMode blendMode;
+
+  /// The shape of the points [from]..[to], both included.
+  ///
+  /// Consecutive ranges that share a point add up to the whole stroke.
+  void Function(Canvas canvas, Paint paint) shape(
+    List<StrokePoint> points, [
+    int from = 0,
+    int? to,
+  ]) {
+    final last = to ?? points.length - 1;
+    final constant = width;
+    if (constant == null) {
+      final shape = StrokeRenderer._buildVariableShape(
+        from == 0 && last == points.length - 1
+            ? points
+            : points.sublist(from, last + 1),
+        widthOf!,
+      );
+      return (canvas, paint) => shape.draw(canvas, paint);
+    }
+    // The curve depends on the point before the range as well.
+    final shape = StrokeRenderer._buildConstantShape(
+      points.sublist(math.max(0, from - 1), last + 1),
+      continues: from > 0,
+      goesOn: last < points.length - 1,
+    );
+    return (canvas, paint) => shape.draw(canvas, paint, constant);
+  }
+}
+
 class _CachedStrokeGeometry {
   const _CachedStrokeGeometry({
     this.variablePasses,
@@ -83,30 +139,70 @@ class _CachedStrokeGeometry {
   /// Packed `[x0, y0, r0, x1, y1, r1, ...]` for pencil graphite grain.
   final Float32List? grainData;
   final _ConstantShape? constantShape;
-}
 
-final LinkedHashMap<Stroke, _CachedStrokeGeometry> _geometryCache =
-    LinkedHashMap<Stroke, _CachedStrokeGeometry>.identity();
-
-_CachedStrokeGeometry? _lookupGeometry(Stroke key) {
-  final hit = _geometryCache.remove(key);
-  if (hit != null) _geometryCache[key] = hit;
-  return hit;
-}
-
-void _storeGeometry(Stroke key, _CachedStrokeGeometry geometry) {
-  _geometryCache.remove(key);
-  _geometryCache[key] = geometry;
-  while (_geometryCache.length > _kMaxGeometryCacheEntries) {
-    _geometryCache.remove(_geometryCache.keys.first);
+  int bytesFor(int points) {
+    var discs = 0;
+    for (final shape in variablePasses ?? const <_VariableShape>[]) {
+      discs += shape.discs;
+    }
+    return 500 +
+        discs * _kDiscBytes +
+        (grainData?.lengthInBytes ?? 0) +
+        (constantShape == null ? 0 : points * 64);
   }
 }
 
+const int _kDefaultCacheBytes = 64 * 1024 * 1024;
+
+final ByteLru<Stroke, _CachedStrokeGeometry> _geometryCache = ByteLru(
+  _kDefaultCacheBytes,
+);
+
+/// Triangles of all coats of a stroke, and its grain, for one resolution.
+class _StrokeMeshes {
+  _StrokeMeshes(this.pixelScale, this.meshes);
+
+  final double pixelScale;
+  final List<StrokeMesh> meshes;
+
+  int get bytes => meshes.fold(0, (sum, mesh) => sum + mesh.bytes);
+
+  static void release(_StrokeMeshes meshes) {
+    for (final mesh in meshes.meshes) {
+      mesh.dispose();
+    }
+  }
+}
+
+final ByteLru<Stroke, List<_StrokeMeshes>> _meshCache = ByteLru(
+  _kDefaultCacheBytes,
+  onEvict: (scales) => scales.forEach(_StrokeMeshes.release),
+);
+
 abstract final class StrokeRenderer {
+  /// Limits the shapes of strokes kept for painting them again: the paths and
+  /// the triangles may take [bytes] each.
+  static set maxCacheBytes(int bytes) {
+    _geometryCache.maxBytes = bytes;
+    _meshCache.maxBytes = bytes;
+  }
+
+  static int get cacheBytes => _geometryCache.bytes + _meshCache.bytes;
+
+  static void clearCache() {
+    _geometryCache.clear();
+    _meshCache.clear();
+  }
+  /// Paints a finished stroke.
+  ///
+  /// With [pixelScale], the pixels per document unit of an image that is going
+  /// to be kept, brushes of variable width are drawn as triangles made for just
+  /// that resolution.
   static void paint(
     Canvas canvas,
     Stroke stroke, {
     double? previewScale,
+    double? pixelScale,
     RasterImageCache? images,
   }) {
     if (kPerfDiagnostics) RenderCounters.strokes++;
@@ -138,6 +234,7 @@ abstract final class StrokeRenderer {
         seed: stroke.seed,
         points: stroke.points,
         previewScale: previewScale,
+        pixelScale: pixelScale,
         cacheKey: stroke,
       );
     }
@@ -256,6 +353,7 @@ abstract final class StrokeRenderer {
     required int seed,
     required List<StrokePoint> points,
     double? previewScale,
+    double? pixelScale,
     Stroke? cacheKey,
   }) {
     if (points.isEmpty) return;
@@ -266,80 +364,58 @@ abstract final class StrokeRenderer {
         : boundsFor(tool: tool, size: size, points: points);
     if (!bounds.isFinite) return;
 
-    if (tool == EditorTool.eraser) {
-      _paintEraser(
-        canvas,
-        points: points,
-        size: size,
-        opacity: opacity.clamp(0.01, 1.0).toDouble(),
-        hardness: hardness,
-        pressureEnabled: pressureEnabled,
-        tiltEnabled: tiltEnabled,
-        cacheKey: cacheKey,
-      );
-      return;
-    }
-
-    final normalizedOpacity = opacity.clamp(0.01, 1.0).toDouble();
-
-    // Impeller 3.47 fails to apply inherited group opacity to a mask-blurred
-    // marker path: the internal mask-blur contents does not accept opacity and
-    // logs `Contents::SetInheritedOpacity...`. Marker is rendered without a
-    // MaskFilter (see `_paintMarker`), and marker/highlighter each draw one
-    // constant-width path, so multiplying the paint alpha is mathematically
-    // equivalent to a group layer. Brushes that draw many overlapping segments
-    // still need the group layer to avoid darkening at joints.
-    final appliesOpacityToPaint =
-        tool == EditorTool.marker || tool == EditorTool.highlighter;
-    final grouped = normalizedOpacity < 0.999 && !appliesOpacityToPaint;
+    // Marker and highlighter draw constant-width paths, and an eraser removes
+    // paint, so their opacity goes into the coats. Brushes that draw many
+    // overlapping segments need a group layer to avoid darkening at joints.
+    final group = groupOpacity(tool, opacity);
+    final grouped = group < 0.999;
     if (grouped) {
       if (kPerfDiagnostics) RenderCounters.strokeSaveLayers++;
       canvas.saveLayer(
         bounds,
-        Paint()..color = Color.fromRGBO(255, 255, 255, normalizedOpacity),
+        Paint()..color = Color.fromRGBO(255, 255, 255, group),
       );
     }
 
     switch (tool) {
       case EditorTool.pencil:
-        _paintPencil(
-          canvas,
-          color: color,
-          size: size,
-          hardness: hardness,
-          pressureEnabled: pressureEnabled,
-          tiltEnabled: tiltEnabled,
-          seed: seed,
-          points: points,
-          cacheKey: cacheKey,
-        );
       case EditorTool.ink:
-        _paintInk(
-          canvas,
+      case EditorTool.marker:
+      case EditorTool.highlighter:
+      case EditorTool.eraser:
+        final coats = coatsFor(
+          tool: tool,
           color: color,
           size: size,
+          opacity: opacity,
           hardness: hardness,
           pressureEnabled: pressureEnabled,
-          tiltEnabled: tiltEnabled,
-          points: points,
-          cacheKey: cacheKey,
+          tilt: tiltEnabled ? _averageTilt(points) : 0,
         );
-      case EditorTool.marker:
-        _paintMarker(
+        if (pixelScale != null &&
+            cacheKey != null &&
+            coats.first.width == null) {
+          _paintMeshes(
+            canvas,
+            coats: coats,
+            hasGrain: tool == EditorTool.pencil,
+            color: color,
+            size: size,
+            seed: seed,
+            points: points,
+            bounds: bounds,
+            pixelScale: pixelScale,
+            cacheKey: cacheKey,
+          );
+          break;
+        }
+        _paintCoats(
           canvas,
+          coats: coats,
+          tool: tool,
           color: color,
           size: size,
-          hardness: hardness,
-          opacity: normalizedOpacity,
-          points: points,
-          cacheKey: cacheKey,
-        );
-      case EditorTool.highlighter:
-        _paintHighlighter(
-          canvas,
-          color: color,
-          size: size,
-          opacity: normalizedOpacity,
+          seed: seed,
           points: points,
           cacheKey: cacheKey,
         );
@@ -357,8 +433,7 @@ abstract final class StrokeRenderer {
           previewScale: previewScale,
         );
       case EditorTool.pixel:
-        _paintPixel(canvas, color: color, size: size, points: points);
-      case EditorTool.eraser:
+        paintPixel(canvas, color: color, size: size, points: points);
       case EditorTool.eyedropper:
         break;
     }
@@ -366,209 +441,220 @@ abstract final class StrokeRenderer {
     if (grouped) canvas.restore();
   }
 
-  static void _paintInk(
-    Canvas canvas, {
+  /// Opacity a brush gives to all of its coats together.
+  static double groupOpacity(EditorTool tool, double opacity) =>
+      tool == EditorTool.pencil ||
+          tool == EditorTool.ink ||
+          tool == EditorTool.pixel ||
+          tool == EditorTool.airbrush
+      ? opacity.clamp(0.01, 1.0).toDouble()
+      : 1;
+
+  /// The coats of a continuous brush from the bottom up.
+  static List<StrokeCoat> coatsFor({
+    required EditorTool tool,
     required Color color,
     required double size,
+    required double opacity,
     required double hardness,
     required bool pressureEnabled,
-    required bool tiltEnabled,
-    required List<StrokePoint> points,
-    Stroke? cacheKey,
+    required double tilt,
   }) {
     final softness = (1 - hardness).clamp(0.0, 1.0).toDouble();
-    final hasHalo = softness > 0.03;
-    var cached = cacheKey != null ? _lookupGeometry(cacheKey) : null;
-    if (cached == null) {
-      final tilt = tiltEnabled ? _averageTilt(points) : 0.0;
-      final tiltBoost = 1 + tilt * 0.18;
-      double widthOf(StrokePoint point) {
-        final pressure = pressureEnabled ? point.pressure : 1.0;
-        return size * (0.22 + 0.78 * pressure) * tiltBoost;
-      }
+    final soft = softness > 0.03;
+    final alpha = opacity.clamp(0.01, 1.0).toDouble();
+    double pressureOf(StrokePoint point) =>
+        pressureEnabled ? point.pressure : 1.0;
 
-      final passes = <_VariableShape>[
-        if (hasHalo)
-          _buildVariableShape(
-            points,
-            (point) => widthOf(point) * (1 + softness * 0.55),
+    switch (tool) {
+      case EditorTool.ink:
+      case EditorTool.pencil:
+        final ink = tool == EditorTool.ink;
+        final least = ink ? 0.22 : 0.3;
+        final range = ink ? 0.78 : 0.7;
+        final tiltBoost = 1 + tilt * (ink ? 0.18 : 0.25);
+        double widthOf(StrokePoint point) =>
+            size * (least + range * pressureOf(point)) * tiltBoost;
+        return [
+          if (soft)
+            StrokeCoat(
+              color.withValues(alpha: color.a * 0.12 * softness),
+              widthOf: (point) => widthOf(point) * (1 + softness * 0.55),
+            ),
+          StrokeCoat(
+            ink ? color : color.withValues(alpha: 0.92),
+            widthOf: widthOf,
           ),
-        _buildVariableShape(points, widthOf),
-      ];
-      cached = _CachedStrokeGeometry(variablePasses: passes);
-      if (cacheKey != null) _storeGeometry(cacheKey, cached);
-    }
+        ];
 
-    final passes = cached.variablePasses!;
-    var index = 0;
-    if (hasHalo) {
-      final haloPaint = _basePaint(
-        color.withValues(alpha: color.a * 0.12 * softness),
-      )..style = PaintingStyle.fill;
-      passes[index++].draw(canvas, haloPaint);
+      case EditorTool.eraser:
+        double widthOf(StrokePoint point) =>
+            size * (0.45 + 0.55 * pressureOf(point)) * (1 + tilt * 0.2);
+        const haloFactors = [0.12, 0.06];
+        var haloAlpha = 0.0;
+        if (soft) {
+          for (final factor in haloFactors) {
+            haloAlpha = 1 - (1 - haloAlpha) * (1 - alpha * factor);
+          }
+        }
+        return [
+          if (soft)
+            for (final factor in haloFactors)
+              StrokeCoat(
+                Color.fromRGBO(0, 0, 0, alpha * factor),
+                widthOf: (point) =>
+                    widthOf(point) * (1 + softness * factor * 2.2),
+                blendMode: BlendMode.dstOut,
+              ),
+          StrokeCoat(
+            Color.fromRGBO(0, 0, 0, _coreAlpha(alpha, haloAlpha)),
+            widthOf: widthOf,
+            blendMode: BlendMode.dstOut,
+          ),
+        ];
+
+      case EditorTool.marker:
+        // Do not use MaskFilter here. Impeller 3.47 represents a blurred
+        // marker path as mask-blur contents, which do not accept the inherited
+        // opacity of a parent layer/stroke group and log an
+        // ImpellerValidationBreak. Layered constant-width passes are mask-free:
+        // they preserve alpha compositing, respect layer opacity, and
+        // approximate the same soft edge.
+        final target = color.a * alpha;
+        const widthFactors = [0.60, 0.40, 0.20];
+        const haloAlphaFactors = [0.06, 0.12, 0.22];
+        var transparency = 1.0;
+        if (soft) {
+          for (final factor in haloAlphaFactors) {
+            transparency *= 1 - target * factor;
+          }
+        }
+        return [
+          if (soft)
+            for (var i = 0; i < widthFactors.length; i++)
+              StrokeCoat(
+                color.withValues(alpha: target * haloAlphaFactors[i]),
+                width: size * (1 + softness * widthFactors[i]),
+              ),
+          StrokeCoat(
+            color.withValues(
+              alpha: soft ? _coreAlpha(target, 1 - transparency) : target,
+            ),
+            width: size,
+          ),
+        ];
+
+      case EditorTool.highlighter:
+        return [
+          StrokeCoat(color.withValues(alpha: color.a * alpha), width: size),
+        ];
+
+      case EditorTool.airbrush:
+      case EditorTool.pixel:
+      case EditorTool.eyedropper:
+        return const [];
     }
-    final paint = _basePaint(color)..style = PaintingStyle.fill;
-    passes[index].draw(canvas, paint);
   }
 
-  static void _paintPencil(
+  /// The wide halos also cover the centre. This core alpha makes the centre
+  /// match the requested opacity instead of accumulating to a darker value.
+  static double _coreAlpha(double target, double haloAlpha) =>
+      haloAlpha >= 0.999
+      ? target
+      : (1 - (1 - target) / (1 - haloAlpha)).clamp(0.0, 1.0).toDouble();
+
+  static void _paintCoats(
     Canvas canvas, {
+    required List<StrokeCoat> coats,
+    required EditorTool tool,
     required Color color,
     required double size,
-    required double hardness,
-    required bool pressureEnabled,
-    required bool tiltEnabled,
     required int seed,
     required List<StrokePoint> points,
     Stroke? cacheKey,
   }) {
-    final softness = (1 - hardness).clamp(0.0, 1.0).toDouble();
-    final hasHalo = softness > 0.03;
-    var cached = cacheKey != null ? _lookupGeometry(cacheKey) : null;
+    var cached = cacheKey != null ? _geometryCache[cacheKey] : null;
     if (cached == null) {
-      final tilt = tiltEnabled ? _averageTilt(points) : 0.0;
-      final tiltBoost = 1 + tilt * 0.25;
-      double widthOf(StrokePoint point) {
-        final pressure = pressureEnabled ? point.pressure : 1.0;
-        return size * (0.3 + 0.7 * pressure) * tiltBoost;
-      }
-
-      final passes = <_VariableShape>[
-        if (hasHalo)
-          _buildVariableShape(
-            points,
-            (point) => widthOf(point) * (1 + softness * 0.55),
-          ),
-        _buildVariableShape(points, widthOf),
-      ];
-
-      // Sparse graphite grain. Deterministic and bounded so long strokes stay
-      // cheap.
-      final random = StrokeRandom(seed ^ 0x51ed270b);
-      final limit = math.min(points.length, 1600);
-      final count = (limit + 1) ~/ 2;
-      final grain = Float32List(count * 3);
-      var write = 0;
-      for (var index = 0; index < limit; index += 2) {
-        final point = points[index];
-        final radius = size * random.range(0.08, 0.22);
-        final spread = size * 0.34;
-        final dx = random.signed() * spread;
-        final dy = random.signed() * spread;
-        grain[write++] = point.position.dx + dx;
-        grain[write++] = point.position.dy + dy;
-        grain[write++] = math.max(0.2, radius);
-      }
-      cached = _CachedStrokeGeometry(variablePasses: passes, grainData: grain);
-      if (cacheKey != null) _storeGeometry(cacheKey, cached);
-    }
-
-    final passes = cached.variablePasses!;
-    var index = 0;
-    if (hasHalo) {
-      final haloPaint = _basePaint(
-        color.withValues(alpha: color.a * 0.12 * softness),
-      )..style = PaintingStyle.fill;
-      passes[index++].draw(canvas, haloPaint);
-    }
-    final paint = _basePaint(color.withValues(alpha: 0.92))
-      ..style = PaintingStyle.fill;
-    passes[index].draw(canvas, paint);
-
-    final grain = cached.grainData;
-    if (grain != null && grain.isNotEmpty) {
-      final grainPaint = Paint()
-        ..isAntiAlias = true
-        ..style = PaintingStyle.fill
-        ..color = color.withValues(alpha: 0.13);
-      for (var i = 0; i < grain.length; i += 3) {
-        canvas.drawCircle(
-          Offset(grain[i], grain[i + 1]),
-          grain[i + 2],
-          grainPaint,
-        );
-      }
-    }
-  }
-
-  static void _paintMarker(
-    Canvas canvas, {
-    required Color color,
-    required double size,
-    required double hardness,
-    required double opacity,
-    required List<StrokePoint> points,
-    Stroke? cacheKey,
-  }) {
-    // Do not use MaskFilter here. Impeller 3.47 represents a blurred marker
-    // path as mask-blur contents, which do not accept the inherited opacity of
-    // a parent layer/stroke group and log an ImpellerValidationBreak. Layered
-    // constant-width passes are mask-free: they preserve alpha compositing,
-    // respect layer opacity, and approximate the same soft edge.
-    var cached = cacheKey != null ? _lookupGeometry(cacheKey) : null;
-    if (cached == null) {
-      cached = _CachedStrokeGeometry(constantShape: _buildConstantShape(points));
-      if (cacheKey != null) _storeGeometry(cacheKey, cached);
-    }
-    final shape = cached.constantShape!;
-    final effectiveColor = color.withValues(alpha: color.a * opacity);
-    final paint = _basePaint(effectiveColor);
-    final softness = (1 - hardness).clamp(0.0, 1.0).toDouble();
-
-    if (softness <= 0.03) {
-      shape.draw(canvas, paint, size);
-      return;
-    }
-
-    const widthFactors = [0.60, 0.40, 0.20];
-    const haloAlphaFactors = [0.06, 0.12, 0.22];
-    final targetAlpha = effectiveColor.a;
-
-    var haloTransparency = 1.0;
-    for (final factor in haloAlphaFactors) {
-      haloTransparency *= 1 - targetAlpha * factor;
-    }
-    final haloAlpha = 1 - haloTransparency;
-    final coreAlpha = haloAlpha >= 0.999
-        ? targetAlpha
-        : ((targetAlpha - haloAlpha) / (1 - haloAlpha))
-              .clamp(0.0, 1.0)
-              .toDouble();
-
-    for (var pass = 0; pass < widthFactors.length; pass++) {
-      paint.color = effectiveColor.withValues(
-        alpha: targetAlpha * haloAlphaFactors[pass],
+      final constant = coats.first.width != null;
+      cached = _CachedStrokeGeometry(
+        variablePasses: constant
+            ? null
+            : [
+                for (final coat in coats)
+                  _buildVariableShape(points, coat.widthOf!),
+              ],
+        constantShape: constant ? _buildConstantShape(points) : null,
+        grainData: tool == EditorTool.pencil
+            ? grainOf(points, size: size, random: StrokeRandom(grainSeed(seed)))
+            : null,
       );
-      shape.draw(canvas, paint, size * (1 + softness * widthFactors[pass]));
+      if (cacheKey != null) {
+        _geometryCache.put(cacheKey, cached, cached.bytesFor(points.length));
+      }
     }
 
-    // The wide halo passes also cover the centre. Compensate the core alpha so
-    // the final centre opacity matches the requested marker opacity instead of
-    // accumulating to a darker value.
-    paint.color = effectiveColor.withValues(alpha: coreAlpha);
-    shape.draw(canvas, paint, size);
+    for (var i = 0; i < coats.length; i++) {
+      final coat = coats[i];
+      final paint = coatPaint(coat, coat.color);
+      final constant = cached.constantShape;
+      if (constant != null) {
+        constant.draw(canvas, paint, coat.width!);
+      } else {
+        cached.variablePasses![i].draw(canvas, paint);
+      }
+    }
+    final grain = cached.grainData;
+    if (grain != null) paintGrain(canvas, grain, color);
   }
 
-  static void _paintHighlighter(
-    Canvas canvas, {
-    required Color color,
+  static Paint coatPaint(StrokeCoat coat, Color color) => Paint()
+    ..isAntiAlias = true
+    ..style = PaintingStyle.fill
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..blendMode = coat.blendMode
+    ..color = color;
+
+  static int grainSeed(int seed) => seed ^ 0x51ed270b;
+
+  /// Sparse graphite grain as `[x, y, radius, ...]`. Deterministic and bounded
+  /// so long strokes stay cheap. Takes the points [from]..<[to]; consecutive
+  /// ranges with the same [random] add up to the grain of the whole stroke.
+  static Float32List grainOf(
+    List<StrokePoint> points, {
     required double size,
-    required double opacity,
-    required List<StrokePoint> points,
-    Stroke? cacheKey,
+    required StrokeRandom random,
+    int from = 0,
+    int? to,
   }) {
-    var cached = cacheKey != null ? _lookupGeometry(cacheKey) : null;
-    if (cached == null) {
-      cached = _CachedStrokeGeometry(constantShape: _buildConstantShape(points));
-      if (cacheKey != null) _storeGeometry(cacheKey, cached);
+    final first = from + from % 2;
+    final limit = math.min(to ?? points.length, 1600);
+    if (first >= limit) return Float32List(0);
+    final grain = Float32List((limit - first + 1) ~/ 2 * 3);
+    final spread = size * 0.34;
+    var write = 0;
+    for (var index = first; index < limit; index += 2) {
+      final position = points[index].position;
+      final radius = size * random.range(0.08, 0.22);
+      final dx = random.signed() * spread;
+      final dy = random.signed() * spread;
+      grain[write++] = position.dx + dx;
+      grain[write++] = position.dy + dy;
+      grain[write++] = math.max(0.2, radius);
     }
+    return grain;
+  }
+
+  static const double grainAlpha = 0.13;
+
+  static void paintGrain(Canvas canvas, Float32List grain, Color color) {
     final paint = Paint()
       ..isAntiAlias = true
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = color.withValues(alpha: color.a * opacity);
-    cached.constantShape!.draw(canvas, paint, size);
+      ..style = PaintingStyle.fill
+      ..color = color.withValues(alpha: grainAlpha);
+    for (var i = 0; i < grain.length; i += 3) {
+      canvas.drawCircle(Offset(grain[i], grain[i + 1]), grain[i + 2], paint);
+    }
   }
 
   static void _paintAirbrush(
@@ -668,7 +754,7 @@ abstract final class StrokeRenderer {
     return result.remaining;
   }
 
-  static void _paintPixel(
+  static void paintPixel(
     Canvas canvas, {
     required Color color,
     required double size,
@@ -704,100 +790,35 @@ abstract final class StrokeRenderer {
     }
   }
 
-  static void _paintEraser(
-    Canvas canvas, {
-    required List<StrokePoint> points,
-    required double size,
-    required double opacity,
-    required double hardness,
-    required bool pressureEnabled,
-    required bool tiltEnabled,
-    Stroke? cacheKey,
-  }) {
-    final softness = (1 - hardness).clamp(0.0, 1.0).toDouble();
-    final hasHalo = softness > 0.03;
-    const haloFactors = [0.12, 0.06];
-
-    var cached = cacheKey != null ? _lookupGeometry(cacheKey) : null;
-    if (cached == null) {
-      final tilt = tiltEnabled ? _averageTilt(points) : 0.0;
-      double widthOf(StrokePoint point) {
-        final pressure = pressureEnabled ? point.pressure : 1.0;
-        return size * (0.45 + 0.55 * pressure) * (1 + tilt * 0.2);
-      }
-
-      final passes = <_VariableShape>[
-        if (hasHalo)
-          for (final factor in haloFactors)
-            _buildVariableShape(
-              points,
-              (point) => widthOf(point) * (1 + softness * factor * 2.2),
-            ),
-        _buildVariableShape(points, widthOf),
-      ];
-      cached = _CachedStrokeGeometry(variablePasses: passes);
-      if (cacheKey != null) _storeGeometry(cacheKey, cached);
+  /// Discs in the paths of [stroke], roughly; they decide what it costs.
+  static int discCount(Stroke stroke) {
+    final passes = switch (stroke.tool) {
+      _ when stroke is RasterItem || stroke is TextItem => 0,
+      EditorTool.pencil => 2,
+      EditorTool.ink || EditorTool.eraser => 1,
+      _ => 0,
+    };
+    if (passes == 0) return 0;
+    final points = stroke.points;
+    // Between the thinnest and the widest part of a line.
+    final spacing = math.max(
+      _kMinDiscSpacing,
+      _kDiscSpacingFactor * stroke.size * 0.3,
+    );
+    var discs = 0.0;
+    for (var i = 1; i < points.length; i++) {
+      final distance = (points[i].position - points[i - 1].position).distance;
+      discs += math.min(_kMaxDiscsPerSegment, distance / spacing);
     }
-
-    final passes = cached.variablePasses!;
-    if (hasHalo) {
-      var haloAlpha = 0.0;
-      for (final factor in haloFactors) {
-        haloAlpha = 1 - (1 - haloAlpha) * (1 - opacity * factor);
-      }
-      final coreAlpha = haloAlpha >= 0.999
-          ? opacity
-          : (1 - (1 - opacity) / (1 - haloAlpha)).clamp(0.0, 1.0).toDouble();
-
-      for (var i = 0; i < haloFactors.length; i++) {
-        final paint = Paint()
-          ..isAntiAlias = true
-          ..blendMode = BlendMode.dstOut
-          ..style = PaintingStyle.fill
-          ..color = Color.fromRGBO(0, 0, 0, opacity * haloFactors[i]);
-        passes[i].draw(canvas, paint);
-      }
-
-      final core = Paint()
-        ..isAntiAlias = true
-        ..blendMode = BlendMode.dstOut
-        ..style = PaintingStyle.fill
-        ..color = Color.fromRGBO(0, 0, 0, coreAlpha);
-      passes.last.draw(canvas, core);
-      return;
-    }
-
-    final paint = Paint()
-      ..isAntiAlias = true
-      ..blendMode = BlendMode.dstOut
-      ..style = PaintingStyle.fill
-      ..color = Color.fromRGBO(0, 0, 0, opacity);
-    passes.single.draw(canvas, paint);
+    return (discs * passes).round();
   }
 
-  static Paint _basePaint(Color color, {bool antiAlias = true}) {
-    return Paint()
-      ..isAntiAlias = antiAlias
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..color = color;
-  }
-
-  /// Builds a variable-width stroke as one filled capsule-chain [Path].
-  ///
-  /// Each bend/reversal vertex plus both endpoints receive a round join/cap
-  /// oval inside the same [PathFillType.nonZero] path. This eliminates bowtie
-  /// pinches, gaps, and normal spikes on sharp ~180-degree direction reversals
-  /// while keeping one single draw command per stroke.
-  static _VariableShape _buildVariableShape(
+  /// Collapses consecutive duplicate / near-zero-length points while
+  /// preserving the largest half-width at the collapsed position.
+  static (List<Offset>, List<double>) _distinctPoints(
     List<StrokePoint> points,
     double Function(StrokePoint point) widthOf,
   ) {
-    if (points.isEmpty) return const _VariableShape();
-
-    // Collapse consecutive duplicate / near-zero-length points while preserving
-    // the largest half-width at the collapsed position.
     final positions = <Offset>[];
     final halfWidths = <double>[];
     for (final point in points) {
@@ -811,6 +832,97 @@ abstract final class StrokeRenderer {
       positions.add(pos);
       halfWidths.add(hw);
     }
+    return (positions, halfWidths);
+  }
+
+  static StrokeMesh _buildMesh(
+    List<StrokePoint> points,
+    StrokeCoat coat,
+    double pixelScale,
+  ) {
+    final (positions, halfWidths) = _distinctPoints(points, coat.widthOf!);
+    final packed = Float64List(positions.length * 2);
+    for (var i = 0; i < positions.length; i++) {
+      packed[i * 2] = positions[i].dx;
+      packed[i * 2 + 1] = positions[i].dy;
+    }
+    return StrokeMesh.ribbon(
+      packed,
+      Float64List.fromList(halfWidths),
+      color: coat.color.withValues(alpha: 1),
+      pixelScale: pixelScale,
+    );
+  }
+
+  /// Draws the coats from triangles, which costs a fraction of filling paths.
+  static void _paintMeshes(
+    Canvas canvas, {
+    required List<StrokeCoat> coats,
+    required bool hasGrain,
+    required Color color,
+    required double size,
+    required int seed,
+    required List<StrokePoint> points,
+    required Rect bounds,
+    required double pixelScale,
+    required Stroke cacheKey,
+  }) {
+    final scales = _meshCache[cacheKey];
+    var meshes = scales?.where((m) => m.pixelScale == pixelScale).firstOrNull;
+    if (meshes == null) {
+      meshes = _StrokeMeshes(pixelScale, [
+        for (final coat in coats) _buildMesh(points, coat, pixelScale),
+        if (hasGrain)
+          StrokeMesh.dots(
+            grainOf(points, size: size, random: StrokeRandom(grainSeed(seed))),
+            color: color.withValues(alpha: grainAlpha),
+            pixelScale: pixelScale,
+          ),
+      ]);
+      // A stroke is needed for the view and for the overview of the drawing.
+      final kept = scales == null || scales.isEmpty
+          ? null
+          : scales.removeLast();
+      final next = [?kept, meshes];
+      _meshCache.put(
+        cacheKey,
+        next,
+        next.fold(0, (sum, m) => sum + m.bytes),
+      );
+    }
+
+    for (var i = 0; i < coats.length; i++) {
+      final coat = coats[i];
+      final mesh = meshes.meshes[i];
+      if (coat.color.a >= 0.999) {
+        mesh.draw(canvas, coat.blendMode);
+        continue;
+      }
+      if (kPerfDiagnostics) RenderCounters.strokeSaveLayers++;
+      canvas.saveLayer(
+        bounds,
+        Paint()
+          ..blendMode = coat.blendMode
+          ..color = Color.fromRGBO(255, 255, 255, coat.color.a),
+      );
+      mesh.draw(canvas);
+      canvas.restore();
+    }
+    if (hasGrain) meshes.meshes.last.draw(canvas);
+  }
+
+  /// Builds a variable-width stroke as one filled capsule-chain [Path].
+  ///
+  /// Each bend/reversal vertex plus both endpoints receive a round join/cap
+  /// oval inside the same [PathFillType.nonZero] path. This eliminates bowtie
+  /// pinches, gaps, and normal spikes on sharp ~180-degree direction reversals
+  /// while keeping one single draw command per stroke.
+  static _VariableShape _buildVariableShape(
+    List<StrokePoint> points,
+    double Function(StrokePoint point) widthOf,
+  ) {
+    if (points.isEmpty) return const _VariableShape();
+    final (positions, halfWidths) = _distinctPoints(points, widthOf);
 
     if (positions.length == 1) {
       return _VariableShape(
@@ -831,6 +943,7 @@ abstract final class StrokeRenderer {
     // trapezoid edge runs tangent to an overlapping disc, which produced
     // visible gaps in dense zigzag strokes.
     Offset? prevDir;
+    var discs = 2;
     var carried = 0.0; // distance travelled since the last disc was emitted
     for (var i = 0; i < positions.length - 1; i++) {
       final a = positions[i];
@@ -848,6 +961,7 @@ abstract final class StrokeRenderer {
       if (prevDir != null &&
           prevDir.dx * dir.dx + prevDir.dy * dir.dy < 0.999) {
         outline.addOval(Rect.fromCircle(center: a, radius: rA));
+        discs++;
         carried = 0;
       }
       prevDir = dir;
@@ -861,6 +975,7 @@ abstract final class StrokeRenderer {
         outline
           ..addOval(Rect.fromCircle(center: a, radius: rA))
           ..addOval(Rect.fromCircle(center: b, radius: rB));
+        discs += 3;
         carried = 0;
         continue;
       }
@@ -875,6 +990,7 @@ abstract final class StrokeRenderer {
             radius: rA + (rB - rA) * t,
           ),
         );
+        discs++;
         emitted = true;
         along += spacing;
       }
@@ -885,7 +1001,7 @@ abstract final class StrokeRenderer {
       Rect.fromCircle(center: positions.last, radius: halfWidths.last),
     );
 
-    return _VariableShape(path: outline);
+    return _VariableShape(path: outline, discs: discs);
   }
 
   /// Convex hull of two circles as a quad (external tangents). Only used for
@@ -915,7 +1031,13 @@ abstract final class StrokeRenderer {
       ..close();
   }
 
-  static _ConstantShape _buildConstantShape(List<StrokePoint> points) {
+  /// With [continues] the first segment is left to the piece before, which
+  /// [goesOn] and thus stops in the middle of its last segment.
+  static _ConstantShape _buildConstantShape(
+    List<StrokePoint> points, {
+    bool continues = false,
+    bool goesOn = false,
+  }) {
     if (points.isEmpty) return const _ConstantShape();
 
     // Collapse consecutive duplicate / near-zero-length points to avoid
@@ -934,14 +1056,17 @@ abstract final class StrokeRenderer {
       return _ConstantShape(singleCenter: positions.first);
     }
 
-    final path = Path()..moveTo(positions.first.dx, positions.first.dy);
+    final start = continues
+        ? Offset.lerp(positions[0], positions[1], 0.5)!
+        : positions.first;
+    final path = Path()..moveTo(start.dx, start.dy);
 
-    if (positions.length == 2) {
+    if (positions.length == 2 && !goesOn) {
       path.lineTo(positions.last.dx, positions.last.dy);
       return _ConstantShape(path: path);
     }
 
-    for (var index = 1; index < positions.length; index++) {
+    for (var index = continues ? 2 : 1; index < positions.length; index++) {
       final previous = positions[index - 1];
       final current = positions[index];
       final mid = Offset.lerp(previous, current, 0.5)!;
@@ -962,7 +1087,7 @@ abstract final class StrokeRenderer {
       path.quadraticBezierTo(previous.dx, previous.dy, mid.dx, mid.dy);
     }
 
-    path.lineTo(positions.last.dx, positions.last.dy);
+    if (!goesOn) path.lineTo(positions.last.dx, positions.last.dy);
     return _ConstantShape(path: path);
   }
 

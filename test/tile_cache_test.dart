@@ -5,7 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sketch/src/editor/debug_perf_metrics.dart';
 import 'package:sketch/src/editor/drawing_controller.dart';
 import 'package:sketch/src/editor/render_budget.dart';
-import 'package:sketch/src/editor/tile_cache.dart';
+import 'package:sketch/src/editor/tile_pyramid.dart';
 import 'package:sketch/src/models/brush.dart';
 import 'package:sketch/src/models/document.dart';
 import 'package:sketch/src/models/layer.dart';
@@ -21,81 +21,88 @@ Future<Uint8List> _pixels(ui.Image image) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('TileCacheManager enforces LRU memory limit', () {
-    final manager = TileCacheManager();
-    final state = manager.stateFor('layer-1');
-    final grid = manager.ensureCurrentGrid(
-      state,
-      scale: 1,
-      rotation: 0,
-      dpr: 1,
-      origin: ui.Offset.zero,
-    );
-    const maxBytes = 3 * 1024 * 1024; // 3 tiles max (512x512x4 = 1MB each)
-    const bounds = ui.Rect.fromLTWH(0, 0, 4096, 4096);
+  /// Tiles of a drawing with one line per tile of a 4096 px wide canvas.
+  TileView viewAt(double x, {double width = 1024}) => TileView(
+    scale: 1,
+    rotation: 0,
+    dpr: 1,
+    origin: ui.Offset(-x, 0),
+    size: ui.Size(width, 512),
+    visibleDocRect: ui.Rect.fromLTWH(x, 0, width, 512),
+    docBounds: const ui.Rect.fromLTWH(0, 0, 8192, 512),
+    overview: (0.0625, ui.Offset.zero),
+  );
+  SketchLayer lines(String id) => SketchLayer(
+    id: id,
+    name: id,
+    visible: true,
+    locked: false,
+    opacity: 1,
+    strokes: [
+      for (var i = 0; i < 16; i++)
+        Stroke.fromBrush(
+          id: '$id-$i',
+          brush: BrushSpec.defaults(EditorTool.ink),
+          seed: i,
+          points: [
+            for (final dx in const [100.0, 400.0])
+              StrokePoint(
+                position: ui.Offset(i * 512 + dx, 200),
+                pressure: 1,
+                tilt: 0,
+              ),
+          ],
+        ),
+    ],
+  );
 
-    for (var tx = 0; tx < 6; tx++) {
-      manager.beginFrame();
-      manager.bakeTile(
-        state,
-        grid,
-        TileCoord(tx, 0),
-        const [],
-        docBounds: bounds,
-        maxBytes: maxBytes,
-      );
-      expect(manager.totalBytes, lessThanOrEqualTo(maxBytes));
-      expect(manager.tileCount, lessThanOrEqualTo(3));
+  test('tiles that are off screen make room, the oldest first', () {
+    const limit = 5 * 1024 * 1024; // 512x512x4 = 1 MB each
+    final tiles = TilePyramid(maxBytes: limit, onChanged: () {});
+    final layer = lines('a');
+    for (var x = 0.0; x < 4096; x += 1024) {
+      tiles
+        ..view = viewAt(x)
+        ..setSurfaces([
+          TileSurface([layer]),
+        ], [layer])
+        ..bakeVisible();
+      expect(tiles.isSettled, isTrue);
+      expect(tiles.totalBytes, lessThanOrEqualTo(limit));
     }
-
-    // Oldest tiles (0, 1, 2) evicted; newest (3, 4, 5) remain.
-    expect(manager.getTile(grid, const TileCoord(0, 0)), isNull);
-    expect(manager.getTile(grid, const TileCoord(5, 0)), isNotNull);
-    manager.clearAll();
-    expect(manager.totalBytes, 0);
+    // Back at the last place but one, everything is still there.
+    RenderCounters.reset();
+    tiles
+      ..view = viewAt(2048)
+      ..bakeVisible();
+    expect(RenderCounters.tilesBaked, 0);
+    tiles
+      ..view = viewAt(0)
+      ..bakeVisible();
+    expect(RenderCounters.tilesBaked, 2);
+    tiles.clear();
+    expect(tiles.totalBytes, 0);
+    tiles.dispose();
   });
 
-  test('a full cache keeps the tiles on screen while panning', () {
-    final manager = TileCacheManager();
-    const bounds = ui.Rect.fromLTWH(0, 0, 4096, 4096);
-    TileGrid gridOf(String id) => manager.ensureCurrentGrid(
-      manager.stateFor(id),
-      scale: 1,
-      rotation: 0,
-      dpr: 1,
-      origin: ui.Offset.zero,
-    );
-    bool bake(String id, int tx) =>
-        manager.bakeTile(
-          manager.stateFor(id),
-          gridOf(id),
-          TileCoord(tx, 0),
-          const [],
-          docBounds: bounds,
-          maxBytes: 3 * 1024 * 1024,
-          keepRecent: true,
-        ) !=
-        null;
-
-    manager.beginFrame();
-    expect(bake('a', 0), isTrue);
-    expect(bake('b', 0), isTrue);
-    expect(bake('c', 0), isTrue);
-    // The next frame reaches layer d before a, b and c were touched again.
-    manager.beginFrame();
-    expect(bake('d', 0), isFalse);
-    expect(manager.getTile(gridOf('a'), const TileCoord(0, 0)), isNotNull);
-
-    // Tiles that left the screen make room.
-    for (var i = 0; i < 6; i++) {
-      manager.beginFrame();
-      manager.getTile(gridOf('a'), const TileCoord(0, 0));
-    }
-    expect(bake('d', 0), isTrue);
-    expect(manager.getTile(gridOf('a'), const TileCoord(0, 0)), isNotNull);
-    manager.clearAll();
+  test('a full cache keeps the tiles on screen', () {
+    final tiles = TilePyramid(maxBytes: 3 * 1024 * 1024, onChanged: () {});
+    addTearDown(tiles.dispose);
+    final layers = [for (final id in 'abcd'.split('')) lines(id)];
+    tiles
+      ..view = viewAt(0)
+      ..setSurfaces([
+        for (final layer in layers) TileSurface([layer]),
+      ], layers)
+      ..bakeVisible();
+    expect(tiles.isSettled, isTrue);
+    expect(tiles.tileCount, 8);
+    RenderCounters.reset();
+    tiles
+      ..view = viewAt(1)
+      ..bakeVisible();
+    expect(RenderCounters.tilesBaked, 4, reason: 'only the new column');
   });
-
   test('dirty-tile incremental commit matches vector export (ink, eraser, alphaLock)', () async {
     final doc = SketchDocument.blank(name: 'TileFidelity', width: 300, height: 300);
     final controller = DrawingController(
@@ -157,6 +164,7 @@ void main() {
       await DocumentRenderer.renderToImage(
         controller.document,
         includeBackground: false,
+        triangles: true,
       ),
     );
     expect(controller.cacheRebuildCount, initialRebuilds);
@@ -299,7 +307,11 @@ void main() {
     await paintGrouped();
     final actual = await paintGrouped();
     final expected = await _pixels(
-      await DocumentRenderer.renderToImage(doc, includeBackground: true),
+      await DocumentRenderer.renderToImage(
+        doc,
+        includeBackground: true,
+        triangles: true,
+      ),
     );
 
     var worst = 0;
@@ -354,7 +366,13 @@ void main() {
 
     await paint();
     controller.panBy(const ui.Offset(-600, 0));
-    final moving = await paint();
+    // The new tiles are baked between the frames of the gesture.
+    var moving = await paint();
+    for (var frame = 0; frame < 30; frame++) {
+      controller.panBy(ui.Offset(frame.isEven ? -1 : 1, 0));
+      await Future<void>.delayed(const Duration(milliseconds: 4));
+      moving = await paint();
+    }
     RenderCounters.reset();
     controller.panBy(const ui.Offset(-1, 0));
     await paint();

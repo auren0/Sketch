@@ -21,16 +21,12 @@ abstract final class RenderCounters {
   /// Tiles that got only the newly committed strokes painted on top.
   static int tilesIncremental = 0;
 
-  /// Screen-sized composites made for groups and gestures.
-  static int composites = 0;
-
   static void reset() {
     strokes = 0;
     strokeSaveLayers = 0;
     tilesBaked = 0;
     tileStrokes = 0;
     tilesIncremental = 0;
-    composites = 0;
   }
 }
 

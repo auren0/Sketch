@@ -39,6 +39,7 @@ Future<RasterItem?> flattenLayers(
         layers.isEmpty ? [sources.first.copyWith(strokes: const [])] : layers,
       ),
       includeBackground: background,
+      triangles: DocumentRenderer.usesTriangles(document),
     );
     final data = await image.toByteData();
     image.dispose();
