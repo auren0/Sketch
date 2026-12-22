@@ -80,21 +80,21 @@ class ToolRail extends StatelessWidget {
 
     final creationGroup = <Widget>[
       SketchIconButton(
-        icon: Icons.format_color_fill,
+        icon: FluentIcons.color_fill_24_regular,
         tooltip: '${s.bucketFill}  •  G',
         selected: controller.fillActive,
         size: buttonSize,
         onTap: onFill,
       ),
       SketchIconButton(
-        icon: Icons.category_outlined,
+        icon: FluentIcons.shapes_24_regular,
         tooltip: s.shapes,
         selected: controller.shapeKind != null,
         size: buttonSize,
         onTap: onShapes,
       ),
       SketchIconButton(
-        icon: Icons.title,
+        icon: FluentIcons.text_t_24_regular,
         tooltip: '${s.textTool}  •  T',
         selected: controller.textActive,
         size: buttonSize,
@@ -104,14 +104,14 @@ class ToolRail extends StatelessWidget {
 
     final transformGroup = <Widget>[
       SketchIconButton(
-        icon: Icons.highlight_alt,
+        icon: FluentIcons.select_object_24_regular,
         tooltip: '${s.selectTool}  •  M',
         selected: controller.selectActive,
         size: buttonSize,
         onTap: controller.selectSelectionTool,
       ),
       SketchIconButton(
-        icon: Icons.flip,
+        icon: FluentIcons.flip_horizontal_24_regular,
         tooltip: s.symmetry,
         selected: controller.symmetry.isActive,
         size: buttonSize,
@@ -137,7 +137,7 @@ class ToolRail extends StatelessWidget {
 
     final panelGroup = <Widget>[
       SketchIconButton(
-        icon: Icons.tune,
+        icon: FluentIcons.options_24_regular,
         tooltip: s.brushSettings,
         selected: brushSettingsOpen,
         isPanel: true,
@@ -322,11 +322,11 @@ class _ScrollHintsState extends State<_ScrollHints> {
             child: Icon(
               vertical
                   ? (start
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down)
+                        ? FluentIcons.chevron_up_24_regular
+                        : FluentIcons.chevron_down_24_regular)
                   : (start
-                        ? Icons.keyboard_arrow_left
-                        : Icons.keyboard_arrow_right),
+                        ? FluentIcons.chevron_left_24_regular
+                        : FluentIcons.chevron_right_24_regular),
               size: 18,
               color: colors.primary,
             ),

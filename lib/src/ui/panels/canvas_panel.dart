@@ -6,6 +6,7 @@ import '../../models/document.dart';
 import '../../strings.dart';
 import '../crop_overlay.dart';
 import '../widgets/sketch_panel.dart';
+import '../../../fluent_icons.dart';
 
 enum CanvasAction {
   crop,
@@ -32,18 +33,42 @@ Future<CanvasAction?> showCanvasSheet(BuildContext context) {
           mainAxisSize: MainAxisSize.min,
           children: [
             for (final (action, icon, label) in [
-              (CanvasAction.crop, Icons.crop, s.cropCanvas),
-              (CanvasAction.resize, Icons.aspect_ratio, s.canvasSize),
-              (CanvasAction.scale, Icons.photo_size_select_large, s.scaleImage),
-              (CanvasAction.flipHorizontal, Icons.flip, s.flipHorizontal),
+              (CanvasAction.crop, FluentIcons.crop_24_regular, s.cropCanvas),
+              (
+                CanvasAction.resize,
+                FluentIcons.resize_24_regular,
+                s.canvasSize,
+              ),
+              (
+                CanvasAction.scale,
+                FluentIcons.resize_image_24_regular,
+                s.scaleImage,
+              ),
+              (
+                CanvasAction.flipHorizontal,
+                FluentIcons.flip_horizontal_24_regular,
+                s.flipHorizontal,
+              ),
               (
                 CanvasAction.flipVertical,
-                Icons.flip_camera_android_outlined,
+                FluentIcons.flip_vertical_24_regular,
                 s.flipVertical,
               ),
-              (CanvasAction.rotateRight, Icons.rotate_right, s.rotateRight),
-              (CanvasAction.rotateLeft, Icons.rotate_left, s.rotateLeft),
-              (CanvasAction.rotateHalf, Icons.sync, s.rotateHalf),
+              (
+                CanvasAction.rotateRight,
+                FluentIcons.arrow_rotate_clockwise_24_regular,
+                s.rotateRight,
+              ),
+              (
+                CanvasAction.rotateLeft,
+                FluentIcons.arrow_rotate_counterclockwise_24_regular,
+                s.rotateLeft,
+              ),
+              (
+                CanvasAction.rotateHalf,
+                FluentIcons.arrow_sync_24_regular,
+                s.rotateHalf,
+              ),
             ])
               ListTile(
                 leading: Icon(icon),
@@ -200,8 +225,8 @@ class _CanvasSizeDialogState extends State<CanvasSizeDialog> {
                       for (final x in const [-1, 0, 1])
                         SketchIconButton(
                           icon: x == _anchorX && y == _anchorY
-                              ? Icons.radio_button_checked
-                              : Icons.circle_outlined,
+                              ? FluentIcons.radio_button_24_filled
+                              : FluentIcons.circle_24_regular,
                           tooltip: '${s.anchor} ${y + 2}.${x + 2}',
                           selected: x == _anchorX && y == _anchorY,
                           onTap: () => setState(() {
@@ -325,7 +350,7 @@ class CropBar extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               SketchIconButton(
-                icon: Icons.close,
+                icon: FluentIcons.dismiss_24_regular,
                 tooltip: s.cancel,
                 onTap: crop.stop,
               ),
@@ -334,12 +359,12 @@ class CropBar extends StatelessWidget {
                 child: Text('${r.width.round()} × ${r.height.round()}'),
               ),
               SketchIconButton(
-                icon: Icons.pin_outlined,
+                icon: FluentIcons.pin_24_regular,
                 tooltip: s.cropValues,
                 onTap: onValues,
               ),
               SketchIconButton(
-                icon: Icons.check,
+                icon: FluentIcons.checkmark_24_regular,
                 tooltip: s.apply,
                 selected: true,
                 onTap: onApply,

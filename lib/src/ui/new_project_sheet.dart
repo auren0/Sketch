@@ -73,6 +73,14 @@ class _NewProjectSheetState extends State<_NewProjectSheet> {
     super.dispose();
   }
 
+  IconData _presetIcon(String id) => switch (id) {
+    'square' => FluentIcons.square_24_regular,
+    'landscape' => FluentIcons.rectangle_landscape_24_regular,
+    'portrait' => FluentIcons.phone_24_regular,
+    'hd' => FluentIcons.hd_24_regular,
+    _ => FluentIcons.edit_24_regular,
+  };
+
   String _presetLabel(AppStrings s, String id) {
     return switch (id) {
       'square' => s.presetSquare,
@@ -232,6 +240,7 @@ class _NewProjectSheetState extends State<_NewProjectSheet> {
                   children: [
                     for (final preset in _presets)
                       ChoiceChip(
+                        avatar: Icon(_presetIcon(preset.id), size: 18),
                         label: Text(_presetLabel(s, preset.id)),
                         selected: _presetId == preset.id,
                         onSelected: (_) => _selectPreset(preset),
@@ -305,11 +314,16 @@ class _NewProjectSheetState extends State<_NewProjectSheet> {
                   runSpacing: 8,
                   children: [
                     ChoiceChip(
+                      avatar: const Icon(
+                        FluentIcons.color_fill_24_regular,
+                        size: 18,
+                      ),
                       label: Text(s.solidBackground),
                       selected: !_transparent,
                       onSelected: (_) => setState(() => _transparent = false),
                     ),
                     ChoiceChip(
+                      avatar: const Icon(FluentIcons.grid_24_regular, size: 18),
                       label: Text(s.transparentBackground),
                       selected: _transparent,
                       onSelected: (_) => setState(() => _transparent = true),

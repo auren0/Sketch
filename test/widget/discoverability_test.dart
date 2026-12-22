@@ -62,7 +62,7 @@ void main() {
       expect(find.byKey(_moreEnd), findsOneWidget);
 
       final rail = find.ancestor(
-        of: find.byIcon(Icons.format_color_fill),
+        of: find.byIcon(FluentIcons.color_fill_24_regular),
         matching: find.byType(SingleChildScrollView),
       );
       await tester.drag(rail, axis);

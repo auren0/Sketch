@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../editor/selection_controller.dart';
 import '../../strings.dart';
 import '../widgets/sketch_panel.dart';
+import '../../../fluent_icons.dart';
 
 /// Options and actions of the selection tool, in two scrollable rows.
 class SelectionBar extends StatelessWidget {
@@ -58,8 +59,16 @@ class SelectionBar extends StatelessWidget {
           children: [
             row([
               for (final (shape, icon, label) in [
-                (SelectionShape.rectangle, Icons.crop_square, s.selectRect),
-                (SelectionShape.lasso, Icons.gesture, s.selectLasso),
+                (
+                  SelectionShape.rectangle,
+                  FluentIcons.square_24_regular,
+                  s.selectRect,
+                ),
+                (
+                  SelectionShape.lasso,
+                  FluentIcons.lasso_24_regular,
+                  s.selectLasso,
+                ),
               ])
                 button(
                   icon,
@@ -67,18 +76,26 @@ class SelectionBar extends StatelessWidget {
                   () => selection.setShape(shape),
                   selected: selection.shape == shape,
                 ),
-              button(Icons.select_all, s.selectAll, selection.selectAll),
+              button(
+                FluentIcons.select_all_on_24_regular,
+                s.selectAll,
+                selection.selectAll,
+              ),
               const PanelDivider(vertical: false),
               for (final (mode, icon, label) in [
                 (
                   SelectionMode.replace,
-                  Icons.radio_button_unchecked,
+                  FluentIcons.circle_24_regular,
                   s.selectReplace,
                 ),
-                (SelectionMode.add, Icons.add_box_outlined, s.selectAdd),
+                (
+                  SelectionMode.add,
+                  FluentIcons.add_square_24_regular,
+                  s.selectAdd,
+                ),
                 (
                   SelectionMode.subtract,
-                  Icons.indeterminate_check_box_outlined,
+                  FluentIcons.subtract_square_24_regular,
                   s.selectSubtract,
                 ),
               ])
@@ -90,18 +107,18 @@ class SelectionBar extends StatelessWidget {
                 ),
               const PanelDivider(vertical: false),
               button(
-                Icons.layers_outlined,
+                FluentIcons.layer_24_regular,
                 s.selectAllLayers,
                 () => selection.setAllLayers(!selection.allLayers),
                 selected: selection.allLayers,
               ),
               button(
-                Icons.swap_horizontal_circle_outlined,
+                FluentIcons.arrow_swap_24_regular,
                 s.invertSelection,
                 selection.invert,
               ),
               button(
-                Icons.content_paste,
+                FluentIcons.clipboard_paste_24_regular,
                 s.pasteSelection,
                 selection.hasClipboard ? onPaste : null,
               ),
@@ -110,9 +127,13 @@ class SelectionBar extends StatelessWidget {
               const SizedBox(height: 4),
               row([
                 if (selection.isPending) ...[
-                  button(Icons.close, s.cancelTransform, selection.cancel),
                   button(
-                    Icons.check,
+                    FluentIcons.dismiss_24_regular,
+                    s.cancelTransform,
+                    selection.cancel,
+                  ),
+                  button(
+                    FluentIcons.checkmark_24_regular,
                     s.applyTransform,
                     selection.apply,
                     selected: true,
@@ -120,29 +141,29 @@ class SelectionBar extends StatelessWidget {
                   const PanelDivider(vertical: false),
                 ],
                 button(
-                  Icons.delete_outline,
+                  FluentIcons.delete_24_regular,
                   s.deleteSelection,
                   selection.delete,
                 ),
                 button(
-                  Icons.library_add_outlined,
+                  FluentIcons.collections_add_24_regular,
                   s.duplicateSelection,
                   onDuplicate,
                 ),
                 button(
-                  Icons.flip,
+                  FluentIcons.flip_horizontal_24_regular,
                   s.flipHorizontal,
                   () => selection.flip(horizontal: true),
                 ),
                 button(
-                  Icons.flip_camera_android_outlined,
+                  FluentIcons.flip_vertical_24_regular,
                   s.flipVertical,
                   () => selection.flip(horizontal: false),
                 ),
                 button(
                   selection.proportional
-                      ? Icons.lock_outline
-                      : Icons.lock_open_outlined,
+                      ? FluentIcons.lock_closed_24_regular
+                      : FluentIcons.lock_open_24_regular,
                   s.keepProportions,
                   selection.requiresProportional
                       ? null
@@ -151,9 +172,13 @@ class SelectionBar extends StatelessWidget {
                   selected: selection.proportional,
                 ),
                 const PanelDivider(vertical: false),
-                button(Icons.content_copy, s.copySelection, onCopy),
-                button(Icons.content_cut, s.cutSelection, onCut),
-                button(Icons.deselect, s.deselect, selection.deselect),
+                button(FluentIcons.copy_24_regular, s.copySelection, onCopy),
+                button(FluentIcons.cut_24_regular, s.cutSelection, onCut),
+                button(
+                  FluentIcons.select_all_off_24_regular,
+                  s.deselect,
+                  selection.deselect,
+                ),
               ]),
             ],
           ],

@@ -6,6 +6,7 @@ import '../../../fluent_icons.dart';
 import '../../models/layer.dart';
 import '../../strings.dart';
 import '../../editor/drawing_controller.dart';
+import 'blend_mode_picker.dart';
 
 class LayersPanelBody extends StatelessWidget {
   const LayersPanelBody({
@@ -50,11 +51,26 @@ class LayersPanelBody extends StatelessWidget {
                       itemBuilder: (context) => [
                         PopupMenuItem(
                           value: false,
-                          child: Text(s.mergeVisible),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                FluentIcons.merge_24_regular,
+                                size: 18,
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(child: Text(s.mergeVisible)),
+                            ],
+                          ),
                         ),
                         PopupMenuItem(
                           value: true,
-                          child: Text(s.mergeVisibleCopy),
+                          child: Row(
+                            children: [
+                              const Icon(FluentIcons.copy_24_regular, size: 18),
+                              const SizedBox(width: 10),
+                              Flexible(child: Text(s.mergeVisibleCopy)),
+                            ],
+                          ),
                         ),
                       ],
                       onSelected: (asCopy) => _mergeVisible(context, asCopy),
@@ -597,7 +613,7 @@ class _AlphaLockBadge extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           children: [
             Icon(
-              Icons.lock_outline,
+              FluentIcons.lock_closed_24_regular,
               size: 11,
               color: colors.onTertiaryContainer,
             ),
@@ -631,28 +647,16 @@ class _BlendControls extends StatelessWidget {
       child: Row(
         children: [
           Expanded(
-            child: DropdownButton<LayerBlendMode>(
-              isExpanded: true,
+            child: BlendModeButton(
               value: layer.blendMode,
-              items: [
-                for (final mode in LayerBlendMode.values)
-                  DropdownMenuItem(
-                    value: mode,
-                    child: Text(
-                      s.blendModeName(mode),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-              ],
-              onChanged: (mode) {
-                if (mode != null) controller.setLayerBlendMode(layer.id, mode);
-              },
+              onSelected: (mode) =>
+                  controller.setLayerBlendMode(layer.id, mode),
             ),
           ),
           const SizedBox(width: 10),
           FilterChip(
             tooltip: s.alphaLock,
-            avatar: const Icon(Icons.lock_outline, size: 16),
+            avatar: const Icon(FluentIcons.lock_closed_24_regular, size: 16),
             showCheckmark: false,
             label: const Text('α'),
             selected: layer.alphaLock,

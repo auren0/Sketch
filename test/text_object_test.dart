@@ -17,6 +17,7 @@ import 'package:sketch/src/models/text_item.dart';
 import 'package:sketch/src/storage/project_store.dart';
 import 'package:sketch/src/sync/project_codec.dart';
 import 'package:sketch/src/ui/drawing_page.dart';
+import 'package:sketch/fluent_icons.dart';
 
 const _look = TextLook(
   font: TextFont.lora,
@@ -266,7 +267,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byIcon(Icons.title));
+    await tester.tap(find.byIcon(FluentIcons.text_t_24_regular));
     await tester.pump();
     await tester.tapAt(const Offset(600, 400));
     await tester.pumpAndSettle();

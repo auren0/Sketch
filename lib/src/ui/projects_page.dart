@@ -515,18 +515,24 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 runSpacing: 8,
                 children: [
                   ChoiceChip(
+                    avatar: const Icon(FluentIcons.image_24_regular, size: 18),
                     label: const Text('PNG'),
                     selected: format == BatchExportFormat.png,
                     onSelected: (_) =>
                         setDialogState(() => format = BatchExportFormat.png),
                   ),
                   ChoiceChip(
+                    avatar: const Icon(FluentIcons.image_24_regular, size: 18),
                     label: const Text('JPEG'),
                     selected: format == BatchExportFormat.jpeg,
                     onSelected: (_) =>
                         setDialogState(() => format = BatchExportFormat.jpeg),
                   ),
                   ChoiceChip(
+                    avatar: const Icon(
+                      FluentIcons.document_24_regular,
+                      size: 18,
+                    ),
                     label: const Text('.sketch'),
                     selected: format == BatchExportFormat.sketch,
                     onSelected: (_) =>
@@ -541,11 +547,19 @@ class _ProjectsPageState extends State<ProjectsPage> {
                   runSpacing: 8,
                   children: [
                     ChoiceChip(
+                      avatar: const Icon(
+                        FluentIcons.folder_open_24_regular,
+                        size: 18,
+                      ),
                       label: Text(s.exportDestinationFolder),
                       selected: !asZip,
                       onSelected: (_) => setDialogState(() => asZip = false),
                     ),
                     ChoiceChip(
+                      avatar: const Icon(
+                        FluentIcons.folder_zip_24_regular,
+                        size: 18,
+                      ),
                       label: Text(s.exportZipArchive),
                       selected: asZip,
                       onSelected: (_) => setDialogState(() => asZip = true),
@@ -719,8 +733,8 @@ class _ProjectsPageState extends State<ProjectsPage> {
                           : () => _toggleSelectAll(loaded),
                       icon: Icon(
                         allSelected
-                            ? Icons.deselect_rounded
-                            : Icons.select_all_rounded,
+                            ? FluentIcons.select_all_off_24_regular
+                            : FluentIcons.select_all_on_24_regular,
                       ),
                     ),
                     IconButton(
@@ -762,7 +776,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                     IconButton(
                       tooltip: s.selectProjects,
                       onPressed: () => _enterSelectionMode(),
-                      icon: const Icon(Icons.checklist_rounded),
+                      icon: const Icon(FluentIcons.multiselect_ltr_24_regular),
                     ),
                     IconButton(
                       tooltip: s.settings,
@@ -992,7 +1006,7 @@ class _ProjectCard extends StatelessWidget {
                         ),
                         child: selected
                             ? Icon(
-                                Icons.check_rounded,
+                                FluentIcons.checkmark_24_regular,
                                 size: 16,
                                 color: theme.colorScheme.onPrimary,
                               )
@@ -1331,22 +1345,22 @@ class _SyncBadge extends StatelessWidget {
         if (status == null) return const SizedBox.shrink();
         final (IconData icon, String label, Color color) = switch (status) {
           ProjectSyncStatus.synced => (
-            Icons.cloud_done_outlined,
+            FluentIcons.cloud_checkmark_24_regular,
             s.projectSyncSynced,
             scheme.primary,
           ),
           ProjectSyncStatus.syncing => (
-            Icons.cloud_sync_outlined,
+            FluentIcons.cloud_sync_24_regular,
             s.projectSyncSyncing,
             scheme.onSurfaceVariant,
           ),
           ProjectSyncStatus.offline => (
-            Icons.cloud_off_outlined,
+            FluentIcons.cloud_off_24_regular,
             s.projectSyncOffline,
             scheme.onSurfaceVariant,
           ),
           ProjectSyncStatus.error => (
-            Icons.error_outline,
+            FluentIcons.error_circle_24_regular,
             s.projectSyncError,
             scheme.error,
           ),

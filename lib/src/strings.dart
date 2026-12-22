@@ -763,6 +763,74 @@ class AppStrings {
     LayerBlendMode.difference => _t('Разница', 'Difference', 'Differenz'),
     LayerBlendMode.exclusion => _t('Исключение', 'Exclusion', 'Ausschluss'),
   };
+  String get blendMode => _t('Режим наложения', 'Blend mode', 'Mischmodus');
+  String get blendGroupNormal => _t('Обычные', 'Normal', 'Normal');
+  String get blendGroupDarken => _t('Затемнение', 'Darken', 'Abdunkeln');
+  String get blendGroupLighten => _t('Осветление', 'Lighten', 'Aufhellen');
+  String get blendGroupContrast => _t('Контраст', 'Contrast', 'Kontrast');
+  String get blendGroupDifference => _t('Разность', 'Difference', 'Differenz');
+  String blendModeHint(LayerBlendMode mode) => switch (mode) {
+    LayerBlendMode.normal => _t(
+      'Слой без смешивания',
+      'No blending',
+      'Ohne Mischen',
+    ),
+    LayerBlendMode.multiply => _t(
+      'Перемножает цвета, для теней',
+      'Multiplies colors, for shadows',
+      'Multipliziert Farben, für Schatten',
+    ),
+    LayerBlendMode.darken => _t(
+      'Оставляет более тёмный цвет',
+      'Keeps the darker color',
+      'Behält die dunklere Farbe',
+    ),
+    LayerBlendMode.colorBurn => _t(
+      'Насыщенные глубокие тени',
+      'Rich, deep shadows',
+      'Satte, tiefe Schatten',
+    ),
+    LayerBlendMode.screen => _t(
+      'Мягко осветляет',
+      'Softly brightens',
+      'Hellt sanft auf',
+    ),
+    LayerBlendMode.lighten => _t(
+      'Оставляет более светлый цвет',
+      'Keeps the lighter color',
+      'Behält die hellere Farbe',
+    ),
+    LayerBlendMode.colorDodge => _t(
+      'Яркие блики и свечение',
+      'Bright highlights and glow',
+      'Helle Glanzlichter und Leuchten',
+    ),
+    LayerBlendMode.overlay => _t(
+      'Усиливает контраст',
+      'Boosts contrast',
+      'Verstärkt den Kontrast',
+    ),
+    LayerBlendMode.softLight => _t(
+      'Мягкий контраст',
+      'Gentle contrast',
+      'Sanfter Kontrast',
+    ),
+    LayerBlendMode.hardLight => _t(
+      'Резкий контраст',
+      'Harsh contrast',
+      'Harter Kontrast',
+    ),
+    LayerBlendMode.difference => _t(
+      'Разность цветов',
+      'Subtracts the colors',
+      'Subtrahiert die Farben',
+    ),
+    LayerBlendMode.exclusion => _t(
+      'Мягкая разность',
+      'Softer difference',
+      'Sanftere Differenz',
+    ),
+  };
   String get mergeHidden => _t(
     'Сначала сделайте оба слоя видимыми',
     'Make both layers visible first',

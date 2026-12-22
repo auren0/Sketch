@@ -4,6 +4,7 @@ import '../../editor/drawing_controller.dart';
 import '../../editor/symmetry.dart';
 import '../../strings.dart';
 import '../widgets/sketch_panel.dart';
+import '../../../fluent_icons.dart';
 
 /// Symmetry options, shown in a bottom sheet.
 class SymmetryPanelBody extends StatelessWidget {
@@ -89,12 +90,12 @@ class SymmetryPanelBody extends StatelessWidget {
                     runSpacing: 8,
                     children: [
                       FilledButton.tonalIcon(
-                        icon: const Icon(Icons.open_with),
+                        icon: const Icon(FluentIcons.arrow_move_24_regular),
                         label: Text(s.symmetryMoveAxis),
                         onPressed: onMoveAxis,
                       ),
                       OutlinedButton.icon(
-                        icon: const Icon(Icons.center_focus_strong),
+                        icon: const Icon(FluentIcons.target_24_regular),
                         label: Text(s.symmetryResetCenter),
                         onPressed: settings.center == null
                             ? null

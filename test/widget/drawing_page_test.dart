@@ -1,4 +1,5 @@
 import 'package:sketch/fluent_icons.dart';
+import 'package:sketch/src/ui/panels/blend_mode_picker.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -207,7 +208,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final button = find.byIcon(Icons.format_color_fill);
+      final button = find.byIcon(FluentIcons.color_fill_24_regular);
       await tester.ensureVisible(button);
       await tester.pumpAndSettle();
       await tester.tap(button);
@@ -259,7 +260,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final tool = find.byIcon(Icons.highlight_alt);
+      final tool = find.byIcon(FluentIcons.select_object_24_regular);
       await tester.ensureVisible(tool);
       await tester.pumpAndSettle();
       await tester.tap(tool);
@@ -267,7 +268,7 @@ void main() {
       // Dismiss the first-run hint, which covers the bar on a phone.
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.select_all));
+      await tester.tap(find.byIcon(FluentIcons.select_all_on_24_regular));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
@@ -292,8 +293,8 @@ void main() {
 
       // Two fingers move the view, not the selection.
       await drag(pinch: true);
-      expect(find.byIcon(Icons.check), findsNothing);
-      final deselect = find.byIcon(Icons.deselect);
+      expect(find.byIcon(FluentIcons.checkmark_24_regular), findsNothing);
+      final deselect = find.byIcon(FluentIcons.select_all_off_24_regular);
       await tester.ensureVisible(deselect);
       await tester.pumpAndSettle();
       await tester.tap(deselect);
@@ -327,7 +328,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final tool = find.byIcon(Icons.highlight_alt);
+      final tool = find.byIcon(FluentIcons.select_object_24_regular);
       await tester.ensureVisible(tool);
       await tester.pumpAndSettle();
       await tester.tap(tool);
@@ -335,7 +336,7 @@ void main() {
       // Dismiss the first-run hint, which covers the bar on a phone.
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.select_all));
+      await tester.tap(find.byIcon(FluentIcons.select_all_on_24_regular));
       await tester.pumpAndSettle();
 
       final center = size.center(Offset.zero);
@@ -350,7 +351,7 @@ void main() {
       await drag();
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.check), findsNothing);
+      expect(find.byIcon(FluentIcons.checkmark_24_regular), findsNothing);
 
       await drag();
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -396,11 +397,11 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await choose(Icons.rotate_right);
-      await choose(Icons.crop);
+      await choose(FluentIcons.arrow_rotate_clockwise_24_regular);
+      await choose(FluentIcons.crop_24_regular);
       expect(find.byType(CropBar), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-      await choose(Icons.aspect_ratio);
+      await choose(FluentIcons.resize_24_regular);
       await tester.enterText(find.byType(TextField).first, '9000');
       await tester.pump();
       expect(find.textContaining('4096'), findsOneWidget);
@@ -444,7 +445,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
 
-      final mode = find.byType(DropdownButton<LayerBlendMode>);
+      final mode = find.byType(BlendModeButton);
       await tester.ensureVisible(mode);
       await tester.pumpAndSettle();
       await tester.tap(mode);

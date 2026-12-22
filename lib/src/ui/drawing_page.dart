@@ -1156,11 +1156,8 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
           control: true,
           shift: true,
         ): _toggleDebugPerf,
-        const SingleActivator(
-          LogicalKeyboardKey.keyD,
-          meta: true,
-          shift: true,
-        ): _toggleDebugPerf,
+        const SingleActivator(LogicalKeyboardKey.keyD, meta: true, shift: true):
+            _toggleDebugPerf,
       },
     };
   }
@@ -1457,7 +1454,10 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                         child: Align(
                           alignment: Alignment.bottomLeft,
                           child: Padding(
-                            padding: const EdgeInsets.only(left: 12, bottom: 12),
+                            padding: const EdgeInsets.only(
+                              left: 12,
+                              bottom: 12,
+                            ),
                             child: GestureDetector(
                               onTap: _toggleDebugPerf,
                               child: Container(
@@ -1714,12 +1714,27 @@ class _TopControls extends StatelessWidget {
                     tooltip: s.editorMore,
                     icon: const Icon(FluentIcons.more_horizontal_24_regular),
                     itemBuilder: (context) => [
-                      CheckedPopupMenuItem(
+                      PopupMenuItem(
                         value: 'finger',
-                        checked: controller.fingerDrawing,
-                        child: _menuRow(
-                          FluentIcons.hand_draw_24_regular,
-                          s.fingerDrawing,
+                        child: Semantics(
+                          checked: controller.fingerDrawing,
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _menuRow(
+                                  FluentIcons.hand_draw_24_regular,
+                                  s.fingerDrawing,
+                                ),
+                              ),
+                              if (controller.fingerDrawing) ...[
+                                const SizedBox(width: 8),
+                                const Icon(
+                                  FluentIcons.checkmark_24_regular,
+                                  size: 18,
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
                       PopupMenuItem(
@@ -2080,11 +2095,13 @@ class _BackgroundDialogState extends State<_BackgroundDialog> {
             runSpacing: 8,
             children: [
               ChoiceChip(
+                avatar: const Icon(FluentIcons.color_fill_24_regular, size: 18),
                 label: Text(s.solidBackground),
                 selected: !_transparent,
                 onSelected: (_) => setState(() => _transparent = false),
               ),
               ChoiceChip(
+                avatar: const Icon(FluentIcons.grid_24_regular, size: 18),
                 label: Text(s.transparentBackground),
                 selected: _transparent,
                 onSelected: (_) => setState(() => _transparent = true),

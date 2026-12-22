@@ -114,6 +114,9 @@ flutter:
     - family: FluentSystemIcons-Regular
       fonts:
         - asset: assets/fonts/fluent/FluentSystemIcons-Regular.ttf
+    - family: FluentSystemIcons-Filled
+      fonts:
+        - asset: assets/fonts/fluent/FluentSystemIcons-Filled.ttf
 
   # To add assets to your application, add an assets section, like this:
   # assets:

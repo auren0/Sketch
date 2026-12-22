@@ -601,7 +601,9 @@ class _FavoritesSection extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               tooltip: isFav ? s.removeFromFavorites : s.addToFavorites,
               icon: Icon(
-                isFav ? Icons.star_rounded : Icons.star_outline_rounded,
+                isFav
+                    ? FluentIcons.star_24_filled
+                    : FluentIcons.star_24_regular,
                 size: 20,
                 color: isFav ? theme.colorScheme.primary : null,
               ),
@@ -700,7 +702,10 @@ class _PalettesSection extends StatelessWidget {
             IconButton(
               visualDensity: VisualDensity.compact,
               tooltip: s.newPalette,
-              icon: const Icon(Icons.playlist_add_rounded, size: 20),
+              icon: const Icon(
+                FluentIcons.text_bullet_list_add_24_regular,
+                size: 20,
+              ),
               onPressed: onCreatePalette,
             ),
           ],

@@ -8,6 +8,7 @@ import '../models/text_item.dart';
 import '../strings.dart';
 import 'color_picker_dialog.dart';
 import 'widgets/sketch_panel.dart';
+import '../../fluent_icons.dart';
 
 enum TextEditAction { commit, delete, transform }
 
@@ -221,21 +222,22 @@ class _TextEditorState extends State<_TextEditor> {
             onSelected: (value) => _set(_look.copyWith(italic: value)),
           ),
           SegmentedButton<TextAlign>(
+            selectedIcon: const Icon(FluentIcons.checkmark_24_regular),
             showSelectedIcon: false,
             segments: [
               ButtonSegment(
                 value: TextAlign.left,
-                icon: const Icon(Icons.format_align_left),
+                icon: const Icon(FluentIcons.text_align_left_24_regular),
                 tooltip: s.textAlignLeft,
               ),
               ButtonSegment(
                 value: TextAlign.center,
-                icon: const Icon(Icons.format_align_center),
+                icon: const Icon(FluentIcons.text_align_center_24_regular),
                 tooltip: s.textAlignCenter,
               ),
               ButtonSegment(
                 value: TextAlign.right,
-                icon: const Icon(Icons.format_align_right),
+                icon: const Icon(FluentIcons.text_align_right_24_regular),
                 tooltip: s.textAlignRight,
               ),
             ],
@@ -246,7 +248,7 @@ class _TextEditorState extends State<_TextEditor> {
           IconButton.outlined(
             tooltip: s.color,
             onPressed: _pickColor,
-            icon: Icon(Icons.circle, color: _look.color),
+            icon: Icon(FluentIcons.circle_24_filled, color: _look.color),
           ),
         ],
       ),
@@ -280,12 +282,12 @@ class _TextEditorState extends State<_TextEditor> {
           children: [
             FilledButton.tonalIcon(
               onPressed: () => _close(TextEditAction.transform),
-              icon: const Icon(Icons.open_with),
+              icon: const Icon(FluentIcons.arrow_move_24_regular),
               label: Text(s.textTransform),
             ),
             OutlinedButton.icon(
               onPressed: () => _close(TextEditAction.delete),
-              icon: const Icon(Icons.delete_outline),
+              icon: const Icon(FluentIcons.delete_24_regular),
               label: Text(s.delete),
             ),
           ],

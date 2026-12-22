@@ -176,7 +176,7 @@ class SettingsPage extends StatelessWidget {
                   ),
                   const SizedBox(height: 12),
                   _SettingsSection(
-                    icon: Icons.align_horizontal_center,
+                    icon: FluentIcons.align_center_horizontal_24_regular,
                     title: s.snapping,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -209,7 +209,9 @@ class SettingsPage extends StatelessWidget {
                             SnackBar(content: Text(s.tipsWillShow)),
                           );
                       },
-                      icon: const Icon(Icons.replay),
+                      icon: const Icon(
+                        FluentIcons.arrow_counterclockwise_24_regular,
+                      ),
                       label: Text(s.showTipsAgain),
                     ),
                   ),
@@ -325,7 +327,7 @@ class _SyncSectionState extends State<_SyncSection> {
         final unavailable = sync.unavailable;
         final signedIn = sync.signedIn;
         return _SettingsSection(
-          icon: Icons.cloud_sync_outlined,
+          icon: FluentIcons.cloud_sync_24_regular,
           title: s.syncTitle,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -342,7 +344,7 @@ class _SyncSectionState extends State<_SyncSection> {
               else if (!signedIn)
                 FilledButton.icon(
                   onPressed: _working ? null : _signIn,
-                  icon: const Icon(Icons.login),
+                  icon: const Icon(FluentIcons.person_arrow_right_24_regular),
                   label: Text(s.syncSignIn),
                 )
               else ...[
@@ -365,7 +367,7 @@ class _SyncSectionState extends State<_SyncSection> {
                                   ? _signIn()
                                   : _syncNow(),
                             ),
-                      icon: const Icon(Icons.sync),
+                      icon: const Icon(FluentIcons.arrow_sync_24_regular),
                       label: Text(
                         sync.phase == SyncPhase.authRequired
                             ? s.syncSignIn
@@ -374,7 +376,7 @@ class _SyncSectionState extends State<_SyncSection> {
                     ),
                     OutlinedButton.icon(
                       onPressed: () => unawaited(sync.signOut()),
-                      icon: const Icon(Icons.logout),
+                      icon: const Icon(FluentIcons.sign_out_24_regular),
                       label: Text(s.syncSignOut),
                     ),
                   ],

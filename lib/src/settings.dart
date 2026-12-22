@@ -18,7 +18,7 @@ enum AppLanguage {
 
 enum AppTheme {
   /// Follows the operating system brightness (light or dark).
-  system(Icons.brightness_auto_outlined),
+  system(FluentIcons.phone_desktop_24_regular),
   light(FluentIcons.weather_sunny_24_regular),
   dark(FluentIcons.weather_moon_24_regular),
   oled(FluentIcons.dark_theme_24_regular);

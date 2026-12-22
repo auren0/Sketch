@@ -7,6 +7,7 @@ import 'package:sketch/src/settings.dart';
 import 'package:sketch/src/storage/project_store.dart';
 import 'package:sketch/src/strings.dart';
 import 'package:sketch/src/ui/color_picker_dialog.dart';
+import 'package:sketch/fluent_icons.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -68,20 +69,27 @@ void main() {
       expect(state.selectedPaletteId, equals('basic'));
     });
 
-    test('PalettePreferences persists and restores ColorPaletteState', () async {
-      final prefs = PalettePreferences();
-      var state = ColorPaletteState.defaults()
-          .addFavorite(const Color(0xFF123456))
-          .createPalette('c1', 'Warm', initialColors: [const Color(0xFFFF8800)]);
+    test(
+      'PalettePreferences persists and restores ColorPaletteState',
+      () async {
+        final prefs = PalettePreferences();
+        var state = ColorPaletteState.defaults()
+            .addFavorite(const Color(0xFF123456))
+            .createPalette(
+              'c1',
+              'Warm',
+              initialColors: [const Color(0xFFFF8800)],
+            );
 
-      await prefs.save(state);
+        await prefs.save(state);
 
-      final reloaded = await PalettePreferences().load();
-      expect(reloaded.isFavorite(const Color(0xFF123456)), isTrue);
-      expect(reloaded.customPalettes.length, equals(1));
-      expect(reloaded.customPalettes.first.name, equals('Warm'));
-      expect(reloaded.selectedPaletteId, equals('c1'));
-    });
+        final reloaded = await PalettePreferences().load();
+        expect(reloaded.isFavorite(const Color(0xFF123456)), isTrue);
+        expect(reloaded.customPalettes.length, equals(1));
+        expect(reloaded.customPalettes.first.name, equals('Warm'));
+        expect(reloaded.selectedPaletteId, equals('c1'));
+      },
+    );
   });
 
   group('ColorPickerDialog palettes UI', () {
@@ -124,7 +132,7 @@ void main() {
       expect(find.text(s.palettes), findsOneWidget);
 
       // Toggle current color into favorites via the star icon button.
-      await tester.tap(find.byIcon(Icons.star_outline_rounded));
+      await tester.tap(find.byIcon(FluentIcons.star_24_regular));
       await tester.pump();
       expect(palettes.isFavorite(const Color(0xFF123456)), isTrue);
 

@@ -37,7 +37,7 @@ class ZoomControls extends StatelessWidget {
                     return const SizedBox.shrink();
                   }
                   return SketchIconButton(
-                    icon: Icons.explore_outlined,
+                    icon: FluentIcons.compass_northwest_24_regular,
                     tooltip: '${s.rotationReset} ($degrees°)',
                     size: compact ? 38 : 40,
                     onTap: controller.resetRotation,

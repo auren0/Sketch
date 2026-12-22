@@ -2,6 +2,8 @@ import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 
+import '../fluent_icons.dart';
+
 import 'settings.dart';
 
 const Color kPaper = Color(0xFFFBFBF9);
@@ -55,6 +57,11 @@ ThemeData buildSketchTheme(
 
   return ThemeData(
     useMaterial3: true,
+    actionIconTheme: ActionIconThemeData(
+      backButtonIconBuilder: (_) =>
+          const Icon(FluentIcons.arrow_left_24_regular),
+      closeButtonIconBuilder: (_) => const Icon(FluentIcons.dismiss_24_regular),
+    ),
     colorScheme: scheme,
     fontFamily: font.family,
     textTheme: textTheme,

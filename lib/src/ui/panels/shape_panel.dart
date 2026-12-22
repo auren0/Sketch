@@ -8,6 +8,7 @@ import '../../settings.dart';
 import '../../strings.dart';
 import '../color_picker_dialog.dart';
 import '../widgets/sketch_panel.dart';
+import '../../../fluent_icons.dart';
 
 /// Options of the shapes tool, shown in a bottom sheet.
 class ShapePanelBody extends StatelessWidget {
@@ -41,10 +42,19 @@ class ShapePanelBody extends StatelessWidget {
         final settings = controller.shapeSettings;
         final kind = controller.shapeKind;
         final kinds = {
-          ShapeKind.line: (Icons.horizontal_rule, s.shapeLine),
-          ShapeKind.rectangle: (Icons.crop_square, s.shapeRectangle),
-          ShapeKind.ellipse: (Icons.circle_outlined, s.shapeEllipse),
-          ShapeKind.triangle: (Icons.change_history, s.shapeTriangle),
+          ShapeKind.line: (
+            FluentIcons.line_horizontal_1_24_regular,
+            s.shapeLine,
+          ),
+          ShapeKind.rectangle: (
+            FluentIcons.square_24_regular,
+            s.shapeRectangle,
+          ),
+          ShapeKind.ellipse: (FluentIcons.circle_24_regular, s.shapeEllipse),
+          ShapeKind.triangle: (
+            FluentIcons.triangle_24_regular,
+            s.shapeTriangle,
+          ),
         };
 
         return SafeArea(
@@ -110,7 +120,7 @@ class ShapePanelBody extends StatelessWidget {
                         ? null
                         : IconButton(
                             tooltip: s.sameAsStroke,
-                            icon: const Icon(Icons.link),
+                            icon: const Icon(FluentIcons.link_24_regular),
                             onPressed: () => controller.setShapeSettings(
                               settings.withFillColor(null),
                             ),
