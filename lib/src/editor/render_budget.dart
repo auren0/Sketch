@@ -11,6 +11,7 @@ class RenderBudget {
   const RenderBudget._({
     required this.cachedCompositing,
     required this.maxScreenCacheBytes,
+    required this.maxTileCacheBytes,
   });
 
   factory RenderBudget.select({
@@ -20,16 +21,21 @@ class RenderBudget {
     final target = platform ?? defaultTargetPlatform;
     final mobile =
         target == TargetPlatform.android || target == TargetPlatform.iOS;
+    final tileMb = web ? (mobile ? 48 : 96) : (mobile ? 64 : 192);
     return RenderBudget._(
       cachedCompositing: web,
       maxScreenCacheBytes: (mobile ? 96 : 256) * 1024 * 1024,
+      maxTileCacheBytes: tileMb * 1024 * 1024,
     );
   }
 
   final bool cachedCompositing;
 
-  /// Screen-sized snapshots of all layers together.
+  /// Screen-sized snapshots / group composite buffers of all layers together.
   final int maxScreenCacheBytes;
+
+  /// Screen-resolution 512x512 tile cache across all layers (LRU-bounded).
+  final int maxTileCacheBytes;
 
   /// A layer this large gets a document raster.
   int get minRasterStrokes => cachedCompositing ? 4 : 32;

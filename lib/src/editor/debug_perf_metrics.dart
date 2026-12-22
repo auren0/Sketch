@@ -5,6 +5,7 @@ enum DebugRenderPath {
   vector,
   documentRaster,
   screenCache,
+  tiles,
 }
 
 /// Immutable snapshot of editor rendering diagnostics (debug builds only).
@@ -21,6 +22,8 @@ class DebugRenderSnapshot {
     required this.lastActiveStrokeMs,
     required this.documentCacheBytes,
     required this.screenCacheBytes,
+    required this.tileCacheBytes,
+    required this.tileCount,
     required this.cacheHits,
     required this.cacheMisses,
     required this.lastBakeMs,
@@ -45,6 +48,8 @@ class DebugRenderSnapshot {
   final double lastActiveStrokeMs;
   final int documentCacheBytes;
   final int screenCacheBytes;
+  final int tileCacheBytes;
+  final int tileCount;
   final int cacheHits;
   final int cacheMisses;
   final double lastBakeMs;
@@ -58,7 +63,8 @@ class DebugRenderSnapshot {
   final double rotationDeg;
   final String renderPath;
 
-  int get totalCacheBytes => documentCacheBytes + screenCacheBytes;
+  int get totalCacheBytes =>
+      documentCacheBytes + screenCacheBytes + tileCacheBytes;
 
   String formatSummary({
     int? fps,
@@ -73,6 +79,7 @@ class DebugRenderSnapshot {
     final totalMb = totalCacheBytes / (1024 * 1024);
     final docMb = documentCacheBytes / (1024 * 1024);
     final scrMb = screenCacheBytes / (1024 * 1024);
+    final tileMb = tileCacheBytes / (1024 * 1024);
     final buf = StringBuffer('[DebugPerf] ');
     if (fps != null) {
       buf.write('fps=$fps jank=${jankCount ?? 0} ');
@@ -95,7 +102,7 @@ class DebugRenderSnapshot {
       'doc=${layers}L(${visibleLayers}vis)/${strokes}str/${rasterItems}img '
       'vis=${visibleStrokes}str/${visiblePoints}pts '
       'active=${activeStrokePoints}pts(${lastActiveStrokeMs.toStringAsFixed(2)}ms) '
-      'cache=${totalMb.toStringAsFixed(1)}MB(doc:${docMb.toStringAsFixed(1)},scr:${scrMb.toStringAsFixed(1)}) '
+      'cache=${totalMb.toStringAsFixed(1)}MB(doc:${docMb.toStringAsFixed(1)},scr:${scrMb.toStringAsFixed(1)},tile:${tileMb.toStringAsFixed(1)}/$tileCount) '
       'hit/miss=$cacheHits/$cacheMisses '
       'bake=${lastBakeMs.toStringAsFixed(2)}ms(x$bakeCount) '
       'rebuild=${lastRebuildMs.toStringAsFixed(2)}ms(x$rebuildCount) '
@@ -127,15 +134,17 @@ class DebugRenderTracker {
   int _vectorDraws = 0;
   int _rasterDraws = 0;
   int _screenDraws = 0;
+  int _tileDraws = 0;
   String _lastRenderPath = 'idle';
 
   void beginFrame() {
-    if (_vectorDraws + _rasterDraws + _screenDraws > 0) {
+    if (_vectorDraws + _rasterDraws + _screenDraws + _tileDraws > 0) {
       _lastRenderPath = _summarizePaths();
     }
     _vectorDraws = 0;
     _rasterDraws = 0;
     _screenDraws = 0;
+    _tileDraws = 0;
   }
 
   void recordLayerPath(DebugRenderPath path, {required bool cacheHit}) {
@@ -151,6 +160,8 @@ class DebugRenderTracker {
         _rasterDraws++;
       case DebugRenderPath.screenCache:
         _screenDraws++;
+      case DebugRenderPath.tiles:
+        _tileDraws++;
     }
     _lastRenderPath = _summarizePaths();
   }
@@ -184,6 +195,7 @@ class DebugRenderTracker {
 
   String _summarizePaths() {
     final parts = <String>[];
+    if (_tileDraws > 0) parts.add('tiles($_tileDraws)');
     if (_screenDraws > 0) parts.add('screen($_screenDraws)');
     if (_rasterDraws > 0) parts.add('raster($_rasterDraws)');
     if (_vectorDraws > 0) parts.add('vector($_vectorDraws)');
@@ -204,6 +216,7 @@ class DebugRenderTracker {
     _vectorDraws = 0;
     _rasterDraws = 0;
     _screenDraws = 0;
+    _tileDraws = 0;
     _lastRenderPath = 'idle';
   }
 }

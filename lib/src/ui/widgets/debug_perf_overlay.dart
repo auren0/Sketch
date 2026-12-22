@@ -157,6 +157,7 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
     final totalMb = snap.totalCacheBytes / (1024 * 1024);
     final docMb = snap.documentCacheBytes / (1024 * 1024);
     final scrMb = snap.screenCacheBytes / (1024 * 1024);
+    final tileMb = snap.tileCacheBytes / (1024 * 1024);
 
     return RepaintBoundary(
       child: SafeArea(
@@ -227,7 +228,8 @@ class _DebugPerfOverlayState extends State<DebugPerfOverlay> {
                   ),
                   Text(
                     'Cache: ${totalMb.toStringAsFixed(1)} MB '
-                    '(doc ${docMb.toStringAsFixed(1)} + scr ${scrMb.toStringAsFixed(1)}) '
+                    '(doc ${docMb.toStringAsFixed(1)}, scr ${scrMb.toStringAsFixed(1)}, '
+                    'tile ${tileMb.toStringAsFixed(1)}/${snap.tileCount}) '
                     '| H/M ${snap.cacheHits}/${snap.cacheMisses}',
                     style: dimStyle,
                   ),

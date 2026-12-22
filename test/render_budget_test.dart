@@ -24,16 +24,31 @@ void main() {
       );
       expect(budget.cachedCompositing, isFalse);
       expect(budget.maxScreenCacheBytes, 256 * 1024 * 1024);
+      expect(budget.maxTileCacheBytes, 192 * 1024 * 1024);
       expect(budget.maxPendingStrokes, 64);
     });
 
-    test('web composites from rasters without capping DPR', () {
-      final budget = RenderBudget.select(
+    test('web and mobile budgets cap tile memory safely without lowering DPR', () {
+      final webDesktop = RenderBudget.select(
+        web: true,
+        platform: TargetPlatform.windows,
+      );
+      expect(webDesktop.cachedCompositing, isTrue);
+      expect(webDesktop.maxTileCacheBytes, 96 * 1024 * 1024);
+
+      final webIos = RenderBudget.select(
         web: true,
         platform: TargetPlatform.iOS,
       );
-      expect(budget.cachedCompositing, isTrue);
-      expect(budget.maxScreenCacheBytes, 96 * 1024 * 1024);
+      expect(webIos.cachedCompositing, isTrue);
+      expect(webIos.maxScreenCacheBytes, 96 * 1024 * 1024);
+      expect(webIos.maxTileCacheBytes, 48 * 1024 * 1024);
+
+      final mobile = RenderBudget.select(
+        web: false,
+        platform: TargetPlatform.android,
+      );
+      expect(mobile.maxTileCacheBytes, 64 * 1024 * 1024);
     });
   });
 
@@ -44,6 +59,7 @@ void main() {
     );
     addTearDown(controller.dispose);
     controller.setViewSize(const ui.Size(200, 200));
+    controller.resetZoom();
 
     Future<Uint8List> composited() async {
       final recorder = ui.PictureRecorder();

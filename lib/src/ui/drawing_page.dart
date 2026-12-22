@@ -2880,11 +2880,11 @@ class _DocumentPainter extends CustomPainter {
     final group = DocumentRenderer.isolatesLayers(document);
     if (kDebugMode) controller.debugBeginFrame();
     if (group) canvas.saveLayer(docRect, Paint());
-    for (final layer in document.layers) {
-      if (!selection.paintLayer(canvas, layer)) {
-        controller.paintLayer(canvas, layer, viewSpace: true);
-      }
-    }
+    controller.paintDocumentLayers(
+      canvas,
+      customLayerPainter: (c, l) => selection.paintLayer(c, l),
+      allowGroupCache: !selection.isPending,
+    );
     if (group) canvas.restore();
 
     canvas.restore();

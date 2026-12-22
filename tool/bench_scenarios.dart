@@ -167,9 +167,7 @@ class _TimingSummary {
   final group = DocumentRenderer.isolatesLayers(document);
   if (kDebugMode) controller.debugBeginFrame();
   if (group) canvas.saveLayer(document.bounds, ui.Paint());
-  for (final layer in document.layers) {
-    controller.paintLayer(canvas, layer, viewSpace: true);
-  }
+  controller.paintDocumentLayers(canvas);
   if (group) canvas.restore();
   final picture = recorder.endRecording();
   swRecord.stop();
@@ -421,6 +419,7 @@ void main() {
         ..devicePixelRatio = mode.dpr
         ..setViewSize(_viewSize);
       ctrl.fitToView();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
       // Initial warm frame
       _renderEditorFrame(ctrl, dpr: mode.dpr);
       ctrl.resetDebugPerfCounters();
@@ -479,6 +478,7 @@ void main() {
             ..devicePixelRatio = dpr
             ..setViewSize(_viewSize);
           ctrl.fitToView();
+          await Future<void>.delayed(const Duration(milliseconds: 400));
           // Warmup
           _renderEditorFrame(ctrl, dpr: dpr);
 
