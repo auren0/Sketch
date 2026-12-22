@@ -27,11 +27,20 @@ class SymmetryPanelBody extends StatelessWidget {
         final s = AppStrings.of(context);
         final settings = controller.symmetry;
         final modes = {
-          SymmetryMode.off: s.symmetryOff,
-          SymmetryMode.vertical: s.symmetryVertical,
-          SymmetryMode.horizontal: s.symmetryHorizontal,
-          SymmetryMode.quad: s.symmetryQuad,
-          SymmetryMode.radial: s.symmetryRadial,
+          SymmetryMode.off: (FluentIcons.dismiss_24_regular, s.symmetryOff),
+          SymmetryMode.vertical: (
+            FluentIcons.flip_horizontal_24_regular,
+            s.symmetryVertical,
+          ),
+          SymmetryMode.horizontal: (
+            FluentIcons.flip_vertical_24_regular,
+            s.symmetryHorizontal,
+          ),
+          SymmetryMode.quad: (FluentIcons.grid_24_regular, s.symmetryQuad),
+          SymmetryMode.radial: (
+            FluentIcons.arrow_rotate_clockwise_24_regular,
+            s.symmetryRadial,
+          ),
         };
         final maxSegments = SymmetrySettings.maxSegmentsFor(settings.mirror);
 
@@ -53,8 +62,9 @@ class SymmetryPanelBody extends StatelessWidget {
                   children: [
                     for (final entry in modes.entries)
                       ChoiceChip(
+                        avatar: Icon(entry.value.$1, size: 18),
                         showCheckmark: false,
-                        label: Text(entry.value),
+                        label: Text(entry.value.$2),
                         selected: settings.mode == entry.key,
                         onSelected: (_) =>
                             onChanged(settings.copyWith(mode: entry.key)),

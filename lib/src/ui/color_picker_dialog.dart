@@ -717,6 +717,7 @@ class _PalettesSection extends StatelessWidget {
             children: [
               for (final palette in palettes.allPalettes) ...[
                 ChoiceChip(
+                  avatar: const Icon(FluentIcons.color_24_regular, size: 18),
                   label: Text(
                     palette.isBuiltIn
                         ? s.paletteTitle(palette.id, palette.name)

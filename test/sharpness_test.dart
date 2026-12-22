@@ -1,3 +1,8 @@
+// These tests render many supersampled images and wait in real time for the
+// editor to settle, far past the default 30 s under a loaded full run.
+@Timeout(Duration(minutes: 5))
+library;
+
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
@@ -177,6 +182,7 @@ void _startStroke(DrawingController controller) =>
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() => _lastExact = null);
 
   // Light: no cached image. Cached: has one. Heavy: only the image was kept.
   final scenes = {

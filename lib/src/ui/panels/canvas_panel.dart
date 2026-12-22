@@ -71,6 +71,9 @@ Future<CanvasAction?> showCanvasSheet(BuildContext context) {
               ),
             ])
               ListTile(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
                 leading: Icon(icon),
                 title: Text(label),
                 onTap: () => Navigator.pop(context, action),

@@ -45,6 +45,10 @@ class SettingsPage extends StatelessWidget {
                       children: [
                         for (final language in AppLanguage.values)
                           ChoiceChip(
+                            avatar: const Icon(
+                              FluentIcons.local_language_24_regular,
+                              size: 18,
+                            ),
                             label: Text(language.nativeLabel),
                             selected: settings.language == language,
                             onSelected: (_) =>
@@ -85,6 +89,10 @@ class SettingsPage extends StatelessWidget {
                       children: [
                         for (final font in AppFont.values)
                           ChoiceChip(
+                            avatar: const Icon(
+                              FluentIcons.text_font_24_regular,
+                              size: 18,
+                            ),
                             label: Text(font.label),
                             selected: settings.font == font,
                             onSelected: (_) =>
@@ -187,6 +195,10 @@ class SettingsPage extends StatelessWidget {
                         ),
                         const SizedBox(height: 12),
                         FilterChip(
+                          avatar: const Icon(
+                            FluentIcons.align_center_horizontal_24_regular,
+                            size: 18,
+                          ),
                           label: Text(s.snapping),
                           selected: settings.snapping,
                           onSelected: (value) =>

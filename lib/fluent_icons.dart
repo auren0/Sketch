@@ -36,6 +36,10 @@ abstract final class FluentIcons {
     63397,
     fontFamily: _fontFamily,
   );
+  static const IconData text_italic_24_regular = IconData(
+    63477,
+    fontFamily: _fontFamily,
+  );
   static const IconData local_language_24_regular = IconData(
     62708,
     fontFamily: _fontFamily,

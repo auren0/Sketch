@@ -195,6 +195,7 @@ class _TextEditorState extends State<_TextEditor> {
         children: [
           for (final font in TextFont.values)
             ChoiceChip(
+              avatar: const Icon(FluentIcons.text_font_24_regular, size: 18),
               showCheckmark: false,
               label: Text(
                 font.label,
@@ -212,11 +213,13 @@ class _TextEditorState extends State<_TextEditor> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           FilterChip(
+            avatar: const Icon(FluentIcons.text_bold_24_regular, size: 18),
             label: Text(s.textBold),
             selected: _look.bold,
             onSelected: (value) => _set(_look.copyWith(bold: value)),
           ),
           FilterChip(
+            avatar: const Icon(FluentIcons.text_italic_24_regular, size: 18),
             label: Text(s.textItalic),
             selected: _look.italic,
             onSelected: (value) => _set(_look.copyWith(italic: value)),
