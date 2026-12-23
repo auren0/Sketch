@@ -89,10 +89,7 @@ class SettingsPage extends StatelessWidget {
                       children: [
                         for (final font in AppFont.values)
                           ChoiceChip(
-                            avatar: const Icon(
-                              FluentIcons.text_font_24_regular,
-                              size: 18,
-                            ),
+                            avatar: Icon(font.icon, size: 18),
                             label: Text(font.label),
                             selected: settings.font == font,
                             onSelected: (_) =>
