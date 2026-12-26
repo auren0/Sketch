@@ -97,7 +97,7 @@ abstract final class DocumentExporter {
   static Future<void> _requireImages(SketchDocument document) async {
     final items = [
       for (final layer in document.layers)
-        if (layer.visible) ...layer.strokes.whereType<RasterItem>(),
+        if (document.isShown(layer)) ...layer.items.whereType<RasterItem>(),
     ];
     await RasterImageCache.main.load(items);
     if (items.any((i) => RasterImageCache.main.hasFailed(i.asset.hash))) {

@@ -11,15 +11,18 @@ import '../models/color_palette.dart';
 import '../models/document.dart';
 import '../models/ids.dart';
 import '../models/layer.dart';
+import '../models/layer_mask.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
 import '../models/text_item.dart';
 import '../rendering/document_renderer.dart';
+import '../rendering/layer_nodes.dart';
 import '../rendering/raster_images.dart';
 import '../rendering/stroke_renderer.dart';
 import 'bucket_fill.dart';
 import 'canvas_viewport.dart';
 import 'debug_perf_metrics.dart';
+import 'frame_plan.dart';
 import 'layer_merge.dart';
 import 'history.dart';
 import 'live_stroke.dart';
@@ -41,6 +44,7 @@ class _ActiveStroke {
   _ActiveStroke({
     required this.layerId,
     required this.brush,
+    required this.chosenBrush,
     required this.seed,
     required this.sampler,
     required this.lastPointer,
@@ -57,6 +61,9 @@ class _ActiveStroke {
 
   final String layerId;
   final BrushSpec brush;
+
+  /// The brush as it is set, whose colour a mask does not keep.
+  final BrushSpec chosenBrush;
   final int seed;
   final StrokeSampler sampler;
   final StrokeStabilizer? stabilizer;
@@ -304,7 +311,9 @@ class DrawingController extends ChangeNotifier {
   static const double maxStabilizerRadius = 40;
 
   final RenderBudget _budget;
-  final DebugRenderTracker? _perf = kPerfDiagnostics ? DebugRenderTracker() : null;
+  final DebugRenderTracker? _perf = kPerfDiagnostics
+      ? DebugRenderTracker()
+      : null;
 
   RenderBudget get renderBudget => _budget;
 
@@ -579,6 +588,45 @@ class DrawingController extends ChangeNotifier {
 
   SketchLayer? get activeLayer => _document.activeLayer;
 
+  /// The layer whose mask is painted instead of its content.
+  String? _maskTargetId;
+  bool _showMaskOverlay = false;
+
+  /// Whether drawing goes into the mask of the active layer.
+  bool get editingMask {
+    final layer = activeLayer;
+    return layer != null && layer.mask != null && layer.id == _maskTargetId;
+  }
+
+  bool get showMaskOverlay => _showMaskOverlay;
+
+  void setShowMaskOverlay(bool value) {
+    if (_showMaskOverlay == value) return;
+    _showMaskOverlay = value;
+    canvasTick.ping();
+    notifyListeners();
+  }
+
+  /// Chooses between the active layer and its mask as what is painted on.
+  void setEditingMask(bool value) {
+    if (editingMask == value) return;
+    cancelStroke();
+    _maskTargetId = value && activeLayer?.mask != null
+        ? _document.activeLayerId
+        : null;
+    _tiledVersion = -1;
+    canvasTick.ping();
+    notifyListeners();
+  }
+
+  /// Id of what a stroke is added to, a layer or a mask.
+  String get _strokeTargetId => editingMask
+      ? LayerMask.idFor(_document.activeLayerId)
+      : _document.activeLayerId;
+
+  /// New strokes stay within what the layer already shows.
+  bool get _strokeKeepsAlpha =>
+      !editingMask && (activeLayer?.alphaLock ?? false);
   bool get activeLayerVisible => activeLayer?.visible ?? false;
   bool get activeLayerLocked => activeLayer?.locked ?? true;
   bool get canDrawOnActiveLayer =>
@@ -1011,12 +1059,12 @@ class DrawingController extends ChangeNotifier {
       final start = snapper?.point(documentPoint);
       snap.show(start?.guides ?? const []);
       _activeShape = _ActiveShape(
-        layerId: activeLayer!.id,
+        layerId: _strokeTargetId,
         kind: shape,
         start: start?.point ?? documentPoint,
         rawStart: documentPoint,
         snapper: snapper,
-        color: currentColor,
+        color: _paintColor(currentColor),
         settings: shapeSettings,
         transforms: _symmetryTransforms(),
       );
@@ -1026,7 +1074,8 @@ class DrawingController extends ChangeNotifier {
       return true;
     }
 
-    final brush = _brushes.specFor(tool);
+    final chosen = _brushes.specFor(tool);
+    final brush = _paintBrush(chosen);
     final sampler = StrokeSampler(
       smoothing: brush.smoothing,
       spacing: brush.spacing,
@@ -1034,8 +1083,9 @@ class DrawingController extends ChangeNotifier {
     )..begin(documentPoint, pressure, tilt);
 
     _active = _ActiveStroke(
-      layerId: activeLayer!.id,
+      layerId: _strokeTargetId,
       brush: brush,
+      chosenBrush: chosen,
       seed: _seedFor(documentPoint),
       sampler: sampler,
       lastPointer: documentPoint,
@@ -1056,6 +1106,20 @@ class DrawingController extends ChangeNotifier {
     _beginInteractivePreview();
     canvasTick.ping();
     return true;
+  }
+
+  /// [color] as it goes into the layer, or into its mask as a shade of gray.
+  Color _paintColor(Color color) =>
+      editingMask ? activeLayer!.mask!.paintColor(color) : color;
+
+  /// The eraser hides when it is used on a mask.
+  BrushSpec _paintBrush(BrushSpec brush) {
+    if (!editingMask) return brush;
+    final erases = brush.tool == EditorTool.eraser;
+    return brush.copyWith(
+      tool: erases ? EditorTool.ink : null,
+      color: _paintColor(erases ? const Color(0xFF000000) : brush.color),
+    );
   }
 
   void extendStroke(
@@ -1251,7 +1315,7 @@ class DrawingController extends ChangeNotifier {
       active.layerId,
       strokes,
       'Stroke',
-      recentBrush: active.brush,
+      recentBrush: active.chosenBrush,
     );
   }
 
@@ -1262,23 +1326,25 @@ class DrawingController extends ChangeNotifier {
     String label, {
     BrushSpec? recentBrush,
   }) {
-    final layer = _document.layerById(layerId);
-    if (layer == null || strokes.isEmpty) {
+    final layer = _document.layerById(LayerMask.layerIdOf(layerId));
+    final isMask = LayerMask.isMaskId(layerId);
+    final before = isMask ? layer?.mask?.strokes : layer?.strokes;
+    if (layer == null || before == null || strokes.isEmpty) {
       _scheduleQualityRefresh();
       canvasTick.ping();
       return;
     }
-    if (layer.alphaLock) {
+    if (layer.alphaLock && !isMask) {
       strokes = [
         for (final s in strokes) s.isEraser ? s : s.copyWith(atop: true),
       ];
     }
 
-    final newStrokes = List<Stroke>.unmodifiable([
-      ...layer.strokes,
-      ...strokes,
-    ]);
-    final newLayer = layer.copyWith(strokes: newStrokes);
+    final newStrokes = List<Stroke>.unmodifiable([...before, ...strokes]);
+    final newLayer = isMask
+        ? layer.withMask(layer.mask!.copyWith(strokes: newStrokes))
+        : layer.copyWith(strokes: newStrokes);
+    final painted = isMask ? newLayer.mask!.asLayer(layer.id) : newLayer;
     final nextDocument = _document
         .withLayer(newLayer)
         .copyWith(updatedAt: DateTime.now());
@@ -1286,24 +1352,26 @@ class DrawingController extends ChangeNotifier {
     _history.record(_document, label);
     _document = nextDocument;
 
-    final cache = _caches[layer.id];
+    final cache = _caches[layerId];
     if (_usesTileCache) {
       if (cache != null) {
-        _caches.remove(layer.id)?.dispose();
+        _caches.remove(layerId)?.dispose();
       }
-    } else if (cache != null && identical(cache.strokesRef, layer.strokes)) {
+    } else if (cache != null && identical(cache.strokesRef, before)) {
       cache.strokesRef = newStrokes;
       cache.strokeCount = newStrokes.length;
       for (final s in strokes) {
         cache.pointCount += s.points.length;
       }
       cache.pending.addAll(strokes);
-      cache.heavy = _isHeavy(newLayer);
-      final bakeLimit = _budget.cachedCompositing ? _budget.maxPendingStrokes : 6;
+      cache.heavy = _isHeavy(painted);
+      final bakeLimit = _budget.cachedCompositing
+          ? _budget.maxPendingStrokes
+          : 6;
       if (!cache.heavy && cache.pending.length >= bakeLimit) {
         _bake(cache);
       } else if (cache.heavy && cache.pending.length >= _rebuildAfter) {
-        _rebuildCache(newLayer, cache);
+        _rebuildCache(painted, cache);
       }
     } else {
       _syncCaches();
@@ -1333,9 +1401,7 @@ class DrawingController extends ChangeNotifier {
   void paintActiveStroke(ui.Canvas canvas) {
     final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
     // Preview alpha lock the way the committed stroke will be painted.
-    final atop =
-        (activeLayer?.alphaLock ?? false) &&
-        _active?.brush.tool != EditorTool.eraser;
+    final atop = _strokeKeepsAlpha && _active?.brush.tool != EditorTool.eraser;
     if (atop) {
       canvas.saveLayer(
         _document.bounds,
@@ -1673,7 +1739,8 @@ class DrawingController extends ChangeNotifier {
     return _docIsHeavyForTiles = DocumentRenderer.isHeavy(_document);
   }
 
-  bool get _usesTileCache => _budget.cachedCompositing || _isDocumentHeavyForTiles;
+  bool get _usesTileCache =>
+      _budget.cachedCompositing || _isDocumentHeavyForTiles;
 
   TileView get _tileView => TileView(
     scale: _viewport.scale,
@@ -1691,7 +1758,10 @@ class DrawingController extends ChangeNotifier {
 
   /// Splits the visible layers into what is drawn from common tiles: a layer
   /// that changes often gets its own, still ones between them share a set.
-  List<TileSurface> _tileSurfaces(Set<String> external) {
+  List<TileSurface> _tileSurfaces(
+    List<SketchLayer> layers,
+    Set<String> external,
+  ) {
     final surfaces = <TileSurface>[];
     var run = <SketchLayer>[];
 
@@ -1710,7 +1780,7 @@ class DrawingController extends ChangeNotifier {
       run = [];
     }
 
-    for (final layer in _document.layers) {
+    for (final layer in layers) {
       if (!layer.visible || layer.opacity <= 0.001) continue;
       final handled = external.contains(layer.id);
       if (handled ||
@@ -1746,7 +1816,12 @@ class DrawingController extends ChangeNotifier {
     Set<String> externalLayers = const {},
   }) {
     if (_viewport.viewSize.isEmpty || !_usesTileCache) {
-      for (final layer in _document.layers) {
+      final layers = LayerNode.flat(_document.layers);
+      if (layers == null) {
+        _composeLayers(canvas, layerPainter, externalLayers);
+        return;
+      }
+      for (final layer in layers) {
         if (externalLayers.contains(layer.id)) {
           layerPainter?.call(canvas, layer);
         } else {
@@ -1760,25 +1835,151 @@ class DrawingController extends ChangeNotifier {
     if (_tiledVersion != _documentVersion ||
         !setEquals(_externalLayers, externalLayers)) {
       _externalLayers = {...externalLayers};
-      _tiles.setSurfaces(_tileSurfaces(externalLayers), _document.layers);
+      final layers = LayerNode.flat(_document.layers);
+      if (layers != null) {
+        _tiles.setSurfaces(
+          _tileSurfaces(layers, externalLayers),
+          _document.layers,
+        );
+      } else {
+        final plan = FramePlan(
+          LayerNode.of(_document.layers),
+          activeId: _document.activeLayerId,
+          adjustedId: _adjustedLayerId,
+          external: externalLayers,
+          background: _document.background.transparent
+              ? null
+              : _document.background.color,
+        );
+        _tiles.setSurfaces(plan.surfaces, _document.layers, plan: plan);
+      }
       _tiledVersion = _documentVersion;
     }
     _tiles.bakeVisible();
 
     var strokePending = isDrawing && activeLayerVisible;
+    final target = _strokeTargetId;
+    final plan = _tiles.shownPlan;
+    if (plan is FramePlan) {
+      final surfaces = _tiles.surfaces;
+      void paint(int index, ui.Paint paint) {
+        final hasStroke = strokePending && surfaces[index].contains(target);
+        if (hasStroke) strokePending = false;
+        _paintSurface(
+          canvas,
+          surfaces[index],
+          paint: paint,
+          hasStroke: hasStroke,
+        );
+      }
+
+      LayerNode.composeAll(
+        plan.nodes,
+        CanvasSink(
+          canvas,
+          _document.bounds,
+          paintContent: (node, layerPaint, fresh) {
+            if (surfaces[plan.contentOf(node)].external) {
+              _paintExternal(canvas, node.layer, layerPaint, layerPainter);
+            } else {
+              paint(plan.contentOf(node), layerPaint);
+            }
+          },
+          paintMask: (node) => paint(plan.maskOf(node), ui.Paint()),
+        ),
+      );
+      if (strokePending && !editingMask) paintActiveStroke(canvas);
+      _tiles.schedule();
+      return;
+    }
     for (final surface in _tiles.surfaces) {
       if (surface.external) {
         layerPainter?.call(canvas, surface.layers.single);
         continue;
       }
-      final hasStroke =
-          strokePending && surface.contains(_document.activeLayerId);
-      _paintSurface(canvas, surface, hasStroke: hasStroke);
+      final hasStroke = strokePending && surface.contains(target);
+      _paintSurface(
+        canvas,
+        surface,
+        paint: surface.paint,
+        hasStroke: hasStroke,
+      );
       if (hasStroke) strokePending = false;
     }
     // Its layer has been added a moment ago and has no tiles yet.
-    if (strokePending) paintActiveStroke(canvas);
+    if (strokePending && !editingMask) paintActiveStroke(canvas);
     _tiles.schedule();
+  }
+
+  /// Paints a document with groups, masks or clipping without tiles.
+  void _composeLayers(
+    ui.Canvas canvas,
+    void Function(ui.Canvas canvas, SketchLayer layer)? layerPainter,
+    Set<String> external,
+  ) {
+    LayerNode.composeAll(
+      LayerNode.of(_document.layers),
+      CanvasSink(
+        canvas,
+        _document.bounds,
+        paintContent: (node, paint, fresh) {
+          final layer = node.layer;
+          if (external.contains(layer.id)) {
+            _paintExternal(canvas, layer, paint, layerPainter);
+            return;
+          }
+          final apart = !LayerNode.isPlainPaint(paint);
+          if (apart) canvas.saveLayer(_document.bounds, paint);
+          paintLayer(canvas, _unblended(layer), viewSpace: true);
+          if (apart) canvas.restore();
+        },
+        paintMask: (node) => paintLayer(
+          canvas,
+          node.layer.mask!.asLayer(node.layer.id),
+          viewSpace: true,
+        ),
+      ),
+    );
+  }
+
+  /// [layer] as it is painted within its own group.
+  static SketchLayer _unblended(SketchLayer layer) =>
+      layer.copyWith(opacity: 1, blendMode: LayerBlendMode.normal);
+
+  void _paintExternal(
+    ui.Canvas canvas,
+    SketchLayer layer,
+    ui.Paint paint,
+    void Function(ui.Canvas canvas, SketchLayer layer)? layerPainter,
+  ) {
+    final apart = !LayerNode.isPlainPaint(paint);
+    if (apart) canvas.saveLayer(_document.bounds, paint);
+    layerPainter?.call(canvas, _unblended(layer));
+    if (apart) canvas.restore();
+  }
+
+  /// Tints what the mask that is being painted hides.
+  void paintMaskOverlay(ui.Canvas canvas) {
+    final layer = activeLayer;
+    if (!_showMaskOverlay || layer == null || !editingMask) return;
+    final mask = layer.mask!;
+    canvas
+      ..saveLayer(
+        _document.bounds,
+        ui.Paint()..colorFilter = mask.overlayFilter,
+      )
+      ..drawPaint(ui.Paint()..color = CanvasSink.maskFill(mask));
+    final content = mask.asLayer(layer.id);
+    final plan = _tiles.shownPlan;
+    if (_usesTileCache && plan is FramePlan) {
+      for (final surface in _tiles.surfaces) {
+        if (!surface.contains(content.id)) continue;
+        _paintSurface(canvas, surface, paint: ui.Paint(), hasStroke: isDrawing);
+      }
+    } else if (!_usesTileCache) {
+      paintLayer(canvas, content, viewSpace: true);
+    }
+    canvas.restore();
   }
 
   void _paintLayerTiled(ui.Canvas canvas, SketchLayer layer) {
@@ -1789,7 +1990,8 @@ class DrawingController extends ChangeNotifier {
     _paintSurface(
       canvas,
       surface,
-      hasStroke: isDrawing && layer.id == _document.activeLayerId,
+      paint: surface.paint,
+      hasStroke: isDrawing && layer.id == _strokeTargetId,
     );
     _tiles.schedule();
   }
@@ -1797,25 +1999,22 @@ class DrawingController extends ChangeNotifier {
   void _paintSurface(
     ui.Canvas canvas,
     TileSurface surface, {
+    required ui.Paint paint,
     required bool hasStroke,
   }) {
     if (kPerfDiagnostics) {
       _perf?.recordLayerPath(DebugRenderPath.tiles, cacheHit: true);
     }
-    final paint = surface.paint;
     if (!hasStroke) {
       _tiles.draw(canvas, surface, paint);
       return;
     }
-    final layer = surface.layers.length == 1 ? surface.layers.single : null;
     // The tiles hold the finished alpha of the layer. Only a stroke that
     // blends with it, or a layer that is composited as a whole, needs a group.
     final grouped =
-        (activeLayer?.alphaLock ?? false) ||
+        _strokeKeepsAlpha ||
         _active?.brush.tool == EditorTool.eraser ||
-        (layer != null &&
-            (layer.opacity < 0.999 ||
-                layer.blendMode != LayerBlendMode.normal));
+        !LayerNode.isPlainPaint(paint);
     if (grouped) canvas.saveLayer(_document.bounds, paint);
     _tiles.draw(canvas, surface, grouped ? ui.Paint() : paint);
     paintActiveStroke(canvas);
@@ -1872,20 +2071,17 @@ class DrawingController extends ChangeNotifier {
       return;
     }
     final cache = _ensureCache(layer);
-    final isActive = layer.id == _document.activeLayerId;
-    final hasActiveStroke = isActive && isDrawing;
+    final hasActiveStroke = isDrawing && layer.id == _strokeTargetId;
     final visibleDoc = viewSpace
         ? _document.bounds.intersect(_viewport.visibleDocumentRect)
         : ui.Rect.zero;
 
-    if (viewSpace &&
-        !_usesTileCache &&
-        !_budget.cachedCompositing) {
+    if (viewSpace && !_usesTileCache && !_budget.cachedCompositing) {
       // Fast pure-vector path for light desktop documents: stays razor-sharp
       // even mid-zoom with zero tile memory overhead.
       final isolatesStroke =
           hasActiveStroke &&
-          (layer.alphaLock || _active?.brush.tool == EditorTool.eraser);
+          (_strokeKeepsAlpha || _active?.brush.tool == EditorTool.eraser);
       final needsSaveLayer =
           isolatesStroke ||
           layer.opacity < 0.999 ||
@@ -1900,12 +2096,7 @@ class DrawingController extends ChangeNotifier {
       if (kPerfDiagnostics) {
         _perf?.recordLayerPath(DebugRenderPath.vector, cacheHit: false);
       }
-      _paintLayerContent(
-        canvas,
-        cache,
-        false,
-        visibleRect: visibleDoc,
-      );
+      _paintLayerContent(canvas, cache, false, visibleRect: visibleDoc);
       if (hasActiveStroke) paintActiveStroke(canvas);
       if (needsSaveLayer) canvas.restore();
       return;
@@ -1923,17 +2114,13 @@ class DrawingController extends ChangeNotifier {
         if (kPerfDiagnostics) {
           _perf?.recordLayerPath(DebugRenderPath.screenCache, cacheHit: true);
         }
-        _drawScreenProxy(
-          canvas,
-          cache,
-          DocumentRenderer.compositePaint(layer),
-        );
+        _drawScreenProxy(canvas, cache, DocumentRenderer.compositePaint(layer));
         return;
       }
       final isolatesStroke =
           hasActiveStroke &&
           (!_budget.cachedCompositing ||
-              layer.alphaLock ||
+              _strokeKeepsAlpha ||
               _active?.brush.tool == EditorTool.eraser);
       final needsSaveLayer =
           isolatesStroke ||
@@ -1971,9 +2158,7 @@ class DrawingController extends ChangeNotifier {
       compose = false;
     }
     if (compose && !_viewMoving) cache.releaseScreen();
-    final screen = viewSpace && !compose
-        ? _screenSnapshot(layer, cache)
-        : null;
+    final screen = viewSpace && !compose ? _screenSnapshot(layer, cache) : null;
 
     if (screen != null && cache.pending.isEmpty && !hasActiveStroke) {
       if (kPerfDiagnostics) {
@@ -2026,7 +2211,7 @@ class DrawingController extends ChangeNotifier {
     final isolatesStroke =
         hasActiveStroke &&
         (!_budget.cachedCompositing ||
-            layer.alphaLock ||
+            _strokeKeepsAlpha ||
             _active?.brush.tool == EditorTool.eraser);
     final needsSaveLayer =
         isolatesStroke ||
@@ -2096,7 +2281,9 @@ class DrawingController extends ChangeNotifier {
     if (used + width * height * 4 > _budget.maxScreenCacheBytes) return null;
 
     final Stopwatch? sw = kPerfDiagnostics ? (Stopwatch()..start()) : null;
-    final visibleDoc = _document.bounds.intersect(_viewport.visibleDocumentRect);
+    final visibleDoc = _document.bounds.intersect(
+      _viewport.visibleDocumentRect,
+    );
     final recorder = ui.PictureRecorder();
     final canvas = ui.Canvas(recorder);
     _applyViewTransform(canvas, dpr);
@@ -2138,18 +2325,19 @@ class DrawingController extends ChangeNotifier {
       ..drawImageRect(
         image,
         ui.Rect.fromLTWH(0, 0, width, height),
-        ui.Rect.fromLTWH(0, 0, width / devicePixelRatio, height / devicePixelRatio),
+        ui.Rect.fromLTWH(
+          0,
+          0,
+          width / devicePixelRatio,
+          height / devicePixelRatio,
+        ),
         paint..filterQuality = ui.FilterQuality.low,
       )
       ..restore();
   }
 
   /// Draws a previously captured screen snapshot mapped back into document space.
-  void _drawScreenProxy(
-    ui.Canvas canvas,
-    _LayerCache cache,
-    ui.Paint paint,
-  ) {
+  void _drawScreenProxy(ui.Canvas canvas, _LayerCache cache, ui.Paint paint) {
     final image = cache.screen!;
     final width = image.width.toDouble();
     final height = image.height.toDouble();
@@ -2161,7 +2349,12 @@ class DrawingController extends ChangeNotifier {
       ..drawImageRect(
         image,
         ui.Rect.fromLTWH(0, 0, width, height),
-        ui.Rect.fromLTWH(0, 0, width / cache.screenDpr, height / cache.screenDpr),
+        ui.Rect.fromLTWH(
+          0,
+          0,
+          width / cache.screenDpr,
+          height / cache.screenDpr,
+        ),
         paint..filterQuality = ui.FilterQuality.low,
       )
       ..restore();
@@ -2189,7 +2382,8 @@ class DrawingController extends ChangeNotifier {
     // Plain bilinear sampling shimmers when shrinking below half size.
     final shrunk =
         _budget.cachedCompositing &&
-        _viewport.scale * devicePixelRatio * _document.width < image.width * 0.5;
+        _viewport.scale * devicePixelRatio * _document.width <
+            image.width * 0.5;
     return shrunk ? ui.FilterQuality.medium : ui.FilterQuality.low;
   }
 
@@ -2381,13 +2575,19 @@ class DrawingController extends ChangeNotifier {
   }
 
   void _syncCaches() {
-    final liveIds = {for (final layer in _document.layers) layer.id};
+    final layers = [
+      for (final layer in _document.layers) ...[
+        layer,
+        ?layer.mask?.asLayer(layer.id),
+      ],
+    ];
+    final liveIds = {for (final layer in layers) layer.id};
     if (!_usesTileCache) {
       _tiles.clear();
       _tiledVersion = -1;
     }
 
-    for (final layer in _document.layers) {
+    for (final layer in layers) {
       if (!_usesTileCache) {
         _ensureCache(layer);
       }

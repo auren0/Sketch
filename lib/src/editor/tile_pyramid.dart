@@ -6,10 +6,11 @@ import 'package:flutter/foundation.dart';
 
 import '../models/brush.dart';
 import '../models/layer.dart';
+import '../models/layer_mask.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
 import '../models/text_item.dart';
-import '../rendering/document_renderer.dart';
+import '../rendering/layer_nodes.dart';
 import '../rendering/stroke_renderer.dart';
 import 'debug_perf_metrics.dart';
 import 'tile_cache.dart';
@@ -54,9 +55,24 @@ class TileView {
 /// A layer of its own keeps its opacity and blend mode out of the tiles; they
 /// are applied when the tiles are drawn. In a group they are baked in.
 class TileSurface {
-  TileSurface(this.layers, {this.background, this.external = false});
+  TileSurface(
+    List<SketchLayer> layers, {
+    ui.Color? background,
+    bool external = false,
+  }) : this.nodes(
+         [for (final layer in layers) LayerNode(layer)],
+         background: background,
+         external: external,
+       );
 
-  List<SketchLayer> layers;
+  TileSurface.nodes(this._nodes, {this.background, this.external = false});
+
+  List<LayerNode> _nodes;
+
+  List<LayerNode> get nodes => _nodes;
+
+  /// All layers and groups in [nodes].
+  late List<SketchLayer> layers = _layersOf(_nodes);
 
   /// Painted below a group whose layers blend with it.
   final ui.Color? background;
@@ -64,20 +80,44 @@ class TileSurface {
   /// Drawn by someone else; only marks the place among the other surfaces.
   final bool external;
 
-  bool get isGroup => layers.length > 1;
+  bool get isGroup => _nodes.length > 1;
+
+  /// Holds the strokes of a single layer and nothing else.
+  bool get isPlain => _nodes.length == 1 && _nodes.single.isPlain;
+
+  /// Everything painted here, masks included.
+  Iterable<Stroke> get strokes =>
+      _nodes.expand((node) => node.contents).expand((strokes) => strokes);
 
   bool contains(String layerId) => layers.any((l) => l.id == layerId);
 
-  bool _sameContent(TileSurface other) =>
-      background == other.background &&
-      external == other.external &&
-      listEquals(
-        [for (final l in layers) l.id],
-        [for (final l in other.layers) l.id],
-      );
+  void _setNodes(List<LayerNode> nodes) {
+    _nodes = nodes;
+    layers = _layersOf(nodes);
+  }
+
+  static List<SketchLayer> _layersOf(List<LayerNode> nodes) => [
+    for (final node in nodes)
+      for (final part in node.all) part.layer,
+  ];
+
+  bool _sameContent(TileSurface other) {
+    if (background != other.background ||
+        external != other.external ||
+        layers.length != other.layers.length) {
+      return false;
+    }
+    for (var i = 0; i < layers.length; i++) {
+      final a = layers[i];
+      final b = other.layers[i];
+      // A layer without its mask is something else than the masked layer.
+      if (a.id != b.id || (a.mask == null) != (b.mask == null)) return false;
+    }
+    return true;
+  }
 
   ui.Paint get paint =>
-      isGroup ? ui.Paint() : DocumentRenderer.compositePaint(layers.single);
+      isGroup ? ui.Paint() : LayerNode.paintOf(_nodes.single.layer);
 }
 
 class _Tile {
@@ -106,18 +146,140 @@ class _Tile {
   }
 }
 
-/// A piece of a tile: strokes of one layer or a finished image of layers.
+/// A piece of a tile: strokes of one layer, a finished image of layers or
+/// pieces that are put together first.
 class _Part {
-  _Part.strokes(this.strokes, this.paint) : image = null, fill = null;
-  _Part.image(this.image, this.paint) : strokes = const [], fill = null;
-  _Part.fill(this.fill) : strokes = const [], image = null, paint = null;
+  _Part.strokes(this.strokes, this.paint)
+    : image = null,
+      fill = null,
+      nested = null,
+      wholeTile = false;
+  _Part.image(this.image, this.paint)
+    : strokes = const [],
+      fill = null,
+      nested = null,
+      wholeTile = false;
+  _Part.fill(this.fill, {this.wholeTile = false})
+    : strokes = const [],
+      image = null,
+      nested = null,
+      paint = null;
+  _Part.nested(this.nested, this.paint)
+    : strokes = const [],
+      image = null,
+      fill = null,
+      wholeTile = false;
 
   final List<Stroke> strokes;
   final TileImage? image;
   final ui.Color? fill;
+  final _Build? nested;
+
+  /// The [fill] does not end at the edges of the canvas.
+  final bool wholeTile;
 
   /// Set when the part has to be composited as a whole.
   final ui.Paint? paint;
+
+  void dispose() {
+    image?.dispose();
+    nested?.dispose();
+  }
+}
+
+/// Collects the parts of a tile that covers [area] of the document.
+class _TileSink implements LayerSink {
+  _TileSink(this.area, this.readyImage);
+
+  final ui.Rect area;
+
+  /// A finished image of nothing but these strokes; true without an image when
+  /// there is nothing to see.
+  final (bool, TileImage?) Function(List<Stroke> strokes) readyImage;
+
+  /// Innermost last.
+  final List<(ui.Paint?, List<_Part>)> _open = [(null, [])];
+
+  List<_Part> get parts => _open.last.$2;
+
+  @override
+  void begin(ui.Paint paint) => _open.add((paint, []));
+
+  @override
+  void end() {
+    final (paint, inner) = _open.removeLast();
+    _put(inner.isEmpty ? null : _Part.nested(_Build(inner), paint), paint!);
+  }
+
+  /// Adds [part], null for something without content, unless that shows nothing
+  /// or leaves nothing.
+  void _put(_Part? part, ui.Paint paint) {
+    final mode = paint.blendMode;
+    if (part == null && mode == ui.BlendMode.dstIn) {
+      _clear();
+    } else if (part != null) {
+      final needsBackdrop =
+          mode == ui.BlendMode.dstIn || mode == ui.BlendMode.srcATop;
+      if (needsBackdrop && parts.isEmpty) {
+        part.dispose();
+      } else {
+        parts.add(part);
+      }
+    }
+  }
+
+  void _clear() {
+    for (final part in parts) {
+      part.dispose();
+    }
+    parts.clear();
+  }
+
+  @override
+  void content(LayerNode node, ui.Paint paint, {required bool fresh}) {
+    final (ready, image) = readyImage(node.layer.strokes);
+    if (ready) {
+      _put(image == null ? null : _Part.image(image, paint), paint);
+      return;
+    }
+    final strokes = _touching(node.layer.strokes);
+    final apart =
+        !LayerNode.isPlainPaint(paint) || !fresh && node.layer.needsIsolation;
+    _put(
+      strokes.isEmpty ? null : _Part.strokes(strokes, apart ? paint : null),
+      paint,
+    );
+  }
+
+  @override
+  void mask(LayerNode node) {
+    if (parts.isEmpty) return;
+    final mask = node.layer.mask!;
+    final (ready, image) = readyImage(mask.strokes);
+    final strokes = ready ? const <Stroke>[] : _touching(mask.strokes);
+    if (image == null && strokes.isEmpty) {
+      if (mask.idleValue == 255) return;
+      if (mask.idleValue == 0) {
+        _clear();
+        return;
+      }
+    }
+    parts.add(
+      _Part.nested(
+        _Build([
+          _Part.fill(CanvasSink.maskFill(mask), wholeTile: true),
+          if (image != null) _Part.image(image, ui.Paint()),
+          if (strokes.isNotEmpty) _Part.strokes(strokes, null),
+        ]),
+        CanvasSink.maskPaint(mask),
+      ),
+    );
+  }
+
+  List<Stroke> _touching(List<Stroke> strokes) => [
+    for (final stroke in strokes)
+      if (stroke.bounds.overlaps(area)) stroke,
+  ];
 }
 
 /// A tile being painted, a slice of its strokes at a time.
@@ -137,7 +299,23 @@ class _Build {
 
   bool get isDone => _part >= parts.length;
 
-  int get bytes => image.bytes + (_side?.bytes ?? 0);
+  bool get _isStarted => _part > 0 || _stroke > 0;
+
+  int get bytes {
+    var sum = image.bytes + (_side?.bytes ?? 0);
+    for (final part in parts.skip(_part)) {
+      sum += part.nested?.bytes ?? 0;
+    }
+    return sum;
+  }
+
+  /// The images that the last slice may have changed.
+  Iterable<TileImage> get images sync* {
+    yield image;
+    if (_side case final side?) yield side;
+    if (isDone) return;
+    if (parts[_part].nested case final nested?) yield* nested.images;
+  }
 
   double get remaining {
     var sum = 0.0;
@@ -148,6 +326,7 @@ class _Build {
   }
 
   static double _workOf(_Part part, int from) {
+    if (part.nested case final nested?) return 0.1 + nested.remaining;
     if (part.image != null || part.fill != null) return 0.1;
     var sum = 0.0;
     for (var i = from; i < part.strokes.length; i++) {
@@ -155,6 +334,12 @@ class _Build {
     }
     return sum;
   }
+
+  /// Whether [part] has to be put together in an image of its own because that
+  /// takes several slices.
+  bool _takesSlices(_Part part, double budget) =>
+      part.nested != null &&
+      (part.nested!._isStarted || part.nested!.remaining > budget);
 
   /// Paints strokes worth about [budget], at least one, and returns the work
   /// done.
@@ -187,8 +372,25 @@ class _Build {
       final current = parts[_part];
       final side = _side;
       final whole = current.paint;
+      if (_takesSlices(current, budget)) {
+        final nested = current.nested!;
+        done += nested.step(budget - done, pixelScale, toDocument);
+        // Lazy images must not pile up inside each other; the next slice goes
+        // on with real pixels.
+        if (!nested.isDone || budget.isFinite && nested.image.needsFlatten) {
+          break;
+        }
+        image.paint(
+          (canvas) =>
+              canvas.drawImage(nested.image.image!, ui.Offset.zero, whole!),
+        );
+        nested.dispose();
+        next();
+        continue;
+      }
       if (whole != null &&
           current.image == null &&
+          current.nested == null &&
           (side != null || _workOf(current, 0) > budget)) {
         final target = side ?? (_side = TileImage(kTileSize, kTileSize));
         target.paint((canvas) => strokesOf(canvas, current));
@@ -207,11 +409,13 @@ class _Build {
           final paint = part.paint;
           final ready = part.image;
           final fill = part.fill;
-          if (fill != null) {
-            canvas.save();
-            toDocument(canvas);
-            canvas.drawPaint(ui.Paint()..color = fill);
+          if (part.nested case final nested?) {
+            if (_takesSlices(part, budget)) return;
+            canvas.saveLayer(kTileRect, paint!);
+            done += nested._paintAll(canvas, pixelScale, toDocument);
             canvas.restore();
+          } else if (fill != null) {
+            _fill(canvas, part, toDocument);
             done += 0.1;
           } else if (ready != null) {
             canvas.drawImage(ready.image!, ui.Offset.zero, paint!);
@@ -235,6 +439,53 @@ class _Build {
     return done;
   }
 
+  static void _fill(
+    ui.Canvas canvas,
+    _Part part,
+    void Function(ui.Canvas canvas) toDocument,
+  ) {
+    canvas.save();
+    if (!part.wholeTile) toDocument(canvas);
+    canvas.drawPaint(ui.Paint()..color = part.fill!);
+    canvas.restore();
+  }
+
+  /// Paints everything straight onto [canvas] and returns the work done.
+  double _paintAll(
+    ui.Canvas canvas,
+    double pixelScale,
+    void Function(ui.Canvas canvas) toDocument,
+  ) {
+    var done = 0.1;
+    for (final part in parts) {
+      if (part.fill != null) {
+        _fill(canvas, part, toDocument);
+        continue;
+      }
+      final paint = part.paint;
+      if (part.image case final ready?) {
+        canvas.drawImage(ready.image!, ui.Offset.zero, paint!);
+        continue;
+      }
+      if (paint != null) canvas.saveLayer(kTileRect, paint);
+      if (part.nested case final nested?) {
+        done += nested._paintAll(canvas, pixelScale, toDocument);
+      } else {
+        canvas.save();
+        toDocument(canvas);
+        for (final stroke in part.strokes) {
+          if (kPerfDiagnostics) RenderCounters.tileStrokes++;
+          StrokeRenderer.paint(canvas, stroke, pixelScale: pixelScale);
+          done += strokeWork(stroke);
+        }
+        canvas.restore();
+      }
+      if (paint != null) canvas.restore();
+    }
+    _part = parts.length;
+    return done;
+  }
+
   /// Hands over the finished image.
   TileImage take() {
     final result = image;
@@ -246,7 +497,7 @@ class _Build {
     image.dispose();
     _side?.dispose();
     for (final part in parts) {
-      part.image?.dispose();
+      part.dispose();
     }
   }
 }
@@ -342,6 +593,8 @@ class TilePyramid {
   final List<TileSurface> _surfaces = [];
   List<TileSurface> _wanted = const [];
   List<TileSurface> _shown = const [];
+  Object? _wantedPlan;
+  Object? _shownPlan;
 
   /// Most recently used first.
   final List<_Level> _levels = [];
@@ -360,6 +613,9 @@ class TilePyramid {
 
   /// Surfaces to draw, bottom first.
   List<TileSurface> get surfaces => _shown;
+
+  /// The plan that was given with [surfaces].
+  Object? get shownPlan => _shownPlan;
 
   int get totalBytes {
     var sum = 0;
@@ -387,35 +643,69 @@ class TilePyramid {
   // --- Content --------------------------------------------------------------
 
   /// Sets what is to be shown. Until the new surfaces have their tiles, the
-  /// old ones are drawn. [layers] are all layers of the document.
-  void setSurfaces(List<TileSurface> next, List<SketchLayer> layers) {
-    final byId = {for (final layer in layers) layer.id: layer};
+  /// old ones are drawn. [layers] are all layers of the document; [plan] tells
+  /// how the surfaces are put together and comes back as [shownPlan].
+  void setSurfaces(
+    List<TileSurface> next,
+    List<SketchLayer> layers, {
+    Object? plan,
+  }) {
+    final byId = {
+      for (final layer in layers) ...{
+        layer.id: layer,
+        if (layer.mask case final mask?)
+          LayerMask.idFor(layer.id): mask.asLayer(layer.id),
+      },
+    };
     final wanted = [for (final surface in next) _adopt(surface)];
     for (final surface in _surfaces.toList()) {
       if (wanted.contains(surface)) continue;
       if (surface.layers.every((l) => byId.containsKey(l.id))) {
-        _update(surface, [for (final l in surface.layers) byId[l.id]!]);
+        _follow(surface, byId);
       } else if (!_shown.contains(surface)) {
         _forget(surface);
       }
     }
-    if (!listEquals(wanted, _wanted)) {
-      _wanted = wanted;
-    }
+    if (!listEquals(wanted, _wanted)) _wanted = wanted;
+    _wantedPlan = plan;
+    if (identical(_shown, _wanted)) _shownPlan = plan;
     _switchIfReady();
+  }
+
+  /// Brings a surface that is not wanted in line with the document. When more
+  /// than its strokes has changed it stays as it is, to be shown until the new
+  /// surfaces are ready.
+  void _follow(TileSurface surface, Map<String, SketchLayer> byId) {
+    final nodes = [
+      for (final node in surface.nodes)
+        node.map((layer) {
+          final next = byId[layer.id]!;
+          return next.mask == null ||
+                  layer.mask != null && next.activeMask != null
+              ? next
+              : next.withMask(null);
+        }),
+    ];
+    if (surface.nodes.every((node) => node.isPlain) ||
+        LayerNode.sameSettings(surface.nodes, nodes)) {
+      _update(surface, nodes);
+    }
   }
 
   /// Adds [surface] to those that are kept up to date.
   TileSurface add(TileSurface surface) {
     final own = _adopt(surface);
-    if (!_wanted.contains(own)) _shown = _wanted = [..._wanted, own];
+    if (!_wanted.contains(own)) {
+      _shown = _wanted = [..._wanted, own];
+      _shownPlan = _wantedPlan = null;
+    }
     return own;
   }
 
   TileSurface _adopt(TileSurface surface) {
     for (final existing in _surfaces) {
       if (existing._sameContent(surface)) {
-        _update(existing, surface.layers);
+        _update(existing, surface.nodes);
         return existing;
       }
     }
@@ -434,11 +724,14 @@ class TilePyramid {
     if (identical(_shown, _wanted)) return;
     if (_shown.isNotEmpty && !_wanted.every(_canShow)) return;
     _shown = _wanted;
+    _shownPlan = _wantedPlan;
     final spares = [
       for (final surface in _surfaces)
         if (!_wanted.contains(surface)) surface,
     ];
-    for (final surface in spares.take(math.max(0, spares.length - _maxSpares))) {
+    for (final surface in spares.take(
+      math.max(0, spares.length - _maxSpares),
+    )) {
       _forget(surface);
     }
   }
@@ -449,37 +742,38 @@ class TilePyramid {
     if (view == null) return false;
     final level = view.rescaling ? _overview : _current;
     if (level == null) return false;
-    return _coords(level, all: view.rescaling).every(
-      (coord) => level.tile(surface, coord)?.hasContent ?? false,
-    );
+    return _coords(
+      level,
+      all: view.rescaling,
+    ).every((coord) => level.tile(surface, coord)?.hasContent ?? false);
   }
 
   /// Brings the tiles of [surface] in line with [next], the same layers with
   /// possibly other content.
-  void _update(TileSurface surface, List<SketchLayer> next) {
-    final previous = surface.layers;
-    surface.layers = next;
+  void _update(TileSurface surface, List<LayerNode> next) {
+    final previous = surface.nodes;
+    surface._setNodes(next);
+    if (!LayerNode.sameSettings(previous, next, ignoreTop: !surface.isGroup)) {
+      _markStale(surface, null);
+      return;
+    }
     for (var i = 0; i < next.length; i++) {
-      final before = previous[i];
-      final after = next[i];
-      if (identical(before, after)) continue;
-      if (surface.isGroup &&
-          (before.opacity != after.opacity ||
-              before.blendMode != after.blendMode)) {
-        _markStale(surface, null);
-        return;
-      }
-      if (identical(before.strokes, after.strokes)) continue;
-      final (removed, added) = _difference(before.strokes, after.strokes);
-      final onTop =
-          removed.isEmpty &&
-          added.isNotEmpty &&
-          !surface.isGroup &&
-          identical(after.strokes.last, added.last);
-      if (onTop) {
-        _paintOver(surface, added);
-      } else {
-        _markStale(surface, [...removed, ...added]);
+      if (identical(previous[i], next[i])) continue;
+      final before = previous[i].contents.iterator;
+      final after = next[i].contents.iterator;
+      while (before.moveNext() && after.moveNext()) {
+        if (identical(before.current, after.current)) continue;
+        final (removed, added) = _difference(before.current, after.current);
+        final onTop =
+            removed.isEmpty &&
+            added.isNotEmpty &&
+            surface.isPlain &&
+            identical(after.current.last, added.last);
+        if (onTop) {
+          _paintOver(surface, added);
+        } else {
+          _markStale(surface, [...removed, ...added]);
+        }
       }
     }
   }
@@ -571,24 +865,16 @@ class TilePyramid {
         (tile.image ??= TileImage(kTileSize, kTileSize)).paint((canvas) {
           _toDocument(canvas, level, coord);
           for (final stroke in added) {
-            StrokeRenderer.paint(
-              canvas,
-              stroke,
-              pixelScale: level.pixelScale,
-            );
+            StrokeRenderer.paint(canvas, stroke, pixelScale: level.pixelScale);
           }
         });
       }
     }
   }
 
-  void _toDocument(ui.Canvas canvas, _Level level, TileCoord coord) =>
-      level.grid.applyTileTransform(
-        canvas,
-        coord.tx,
-        coord.ty,
-        _view!.docBounds,
-      );
+  void _toDocument(ui.Canvas canvas, _Level level, TileCoord coord) => level
+      .grid
+      .applyTileTransform(canvas, coord.tx, coord.ty, _view!.docBounds);
 
   void clear() {
     _generation++;
@@ -603,6 +889,7 @@ class TilePyramid {
     _overview = null;
     _surfaces.clear();
     _wanted = _shown = const [];
+    _wantedPlan = _shownPlan = null;
     _view = null;
   }
 
@@ -749,9 +1036,10 @@ class TilePyramid {
   bool _overviewCovers(TileSurface surface) {
     final level = _overview;
     if (level == null || level == _current) return false;
-    return _coords(level, all: true).every(
-      (coord) => level.tile(surface, coord)?.hasContent ?? false,
-    );
+    return _coords(
+      level,
+      all: true,
+    ).every((coord) => level.tile(surface, coord)?.hasContent ?? false);
   }
 
   /// The build of a tile that is not ready; null when the tile is empty, which
@@ -765,9 +1053,15 @@ class TilePyramid {
     final running = tile.build;
     if (running != null) return running;
     final background = surface.background;
-    final parts = [if (background != null) _Part.fill(background)];
-    final area = level.grid.tileDocBounds(coord.tx, coord.ty);
-    for (var i = 0; i < surface.layers.length; i++) {
+    final sink = _TileSink(
+      level.grid.tileDocBounds(coord.tx, coord.ty),
+      (strokes) => surface.isPlain
+          ? (false, null)
+          : _readyStrokes(level, surface, coord, strokes),
+    );
+    final parts = sink.parts;
+    if (background != null) parts.add(_Part.fill(background));
+    for (var i = 0; i < surface.nodes.length; i++) {
       if (surface.isGroup) {
         final (count, ready) = _readyPart(level, surface, i, coord);
         if (ready != null) {
@@ -776,22 +1070,10 @@ class TilePyramid {
           continue;
         }
       }
-      final layer = surface.layers[i];
-      final strokes = [
-        for (final stroke in layer.strokes)
-          if (stroke.bounds.overlaps(area)) stroke,
-      ];
-      if (strokes.isEmpty) continue;
-      final isolated =
-          surface.isGroup &&
-          (layer.opacity < 0.999 ||
-              layer.blendMode != LayerBlendMode.normal ||
-              layer.needsIsolation);
-      parts.add(
-        _Part.strokes(
-          strokes,
-          isolated ? DocumentRenderer.compositePaint(layer) : null,
-        ),
+      surface.nodes[i].compose(
+        sink,
+        paint: surface.isGroup ? null : ui.Paint(),
+        fresh: parts.isEmpty,
       );
     }
     if (parts.isEmpty) {
@@ -805,8 +1087,8 @@ class TilePyramid {
     return tile.build = _Build(parts);
   }
 
-  /// Finished tiles of another surface that hold the layers from [index] on,
-  /// and how many layers that are.
+  /// Finished tiles of another surface that hold the nodes from [index] on,
+  /// and how many nodes that are.
   (int, _Part?) _readyPart(
     _Level level,
     TileSurface surface,
@@ -816,40 +1098,55 @@ class TilePyramid {
     var best = 0;
     _Part? part;
     for (final other in _surfaces) {
-      final count = other.layers.length;
+      final count = other.nodes.length;
       if (other == surface ||
           other.external ||
           other.background != null ||
           count <= best ||
-          index + count > surface.layers.length) {
+          index + count > surface.nodes.length) {
         continue;
       }
       final tile = level.tile(other, coord);
       if (tile == null || !tile.ready) continue;
-      var same = true;
-      for (var i = 0; i < count && same; i++) {
-        final a = other.layers[i];
-        final b = surface.layers[index + i];
-        same =
-            a.id == b.id &&
-            identical(a.strokes, b.strokes) &&
-            (count == 1 ||
-                a.opacity == b.opacity &&
-                    a.blendMode == LayerBlendMode.normal &&
-                    b.blendMode == LayerBlendMode.normal);
+      final nodes = surface.nodes.sublist(index, index + count);
+      if (count > 1 &&
+          nodes.any((n) => n.layer.blendMode != LayerBlendMode.normal)) {
+        continue;
       }
-      if (!same) continue;
+      if (!LayerNode.sameLook(other.nodes, nodes, ignoreTop: count == 1)) {
+        continue;
+      }
       best = count;
       final image = tile.image;
       part?.image?.dispose();
       part = _Part.image(
         image == null ? null : TileImage.copyOf(image),
-        count == 1
-            ? DocumentRenderer.compositePaint(surface.layers[index])
-            : ui.Paint(),
+        count == 1 ? LayerNode.paintOf(nodes.single.layer) : ui.Paint(),
       );
     }
     return (best, part);
+  }
+
+  /// The finished tile of a surface that holds just these [strokes].
+  (bool, TileImage?) _readyStrokes(
+    _Level level,
+    TileSurface surface,
+    TileCoord coord,
+    List<Stroke> strokes,
+  ) {
+    for (final other in _surfaces) {
+      if (other == surface ||
+          other.external ||
+          !other.isPlain ||
+          !identical(other.layers.single.strokes, strokes)) {
+        continue;
+      }
+      final tile = level.tile(other, coord);
+      if (tile == null || !tile.ready) continue;
+      final image = tile.image;
+      return (true, image == null ? null : TileImage.copyOf(image));
+    }
+    return (false, null);
   }
 
   double _step(_Job job, double budget) => job.tile.build!.step(
@@ -966,8 +1263,8 @@ class TilePyramid {
         final builds = [for (final job in done) job.tile.build!];
         await _patiently(
           Future.wait([
-            for (final build in builds) build.image.flatten(),
-            for (final build in builds) ?build._side?.flatten(),
+            for (final build in builds)
+              for (final image in build.images) image.flatten(),
             for (final image in layered) image.flatten(),
           ]),
         );
@@ -1027,9 +1324,7 @@ class TilePyramid {
     ui.Canvas(recorder);
     final picture = recorder.endRecording();
     try {
-      await _patiently(
-        picture.toImage(1, 1).then((image) => image.dispose()),
-      );
+      await _patiently(picture.toImage(1, 1).then((image) => image.dispose()));
     } finally {
       picture.dispose();
     }
@@ -1099,12 +1394,10 @@ class TilePyramid {
     var work = 0.0;
     for (final surface in _shown) {
       if (surface.external) continue;
-      for (final layer in surface.layers) {
-        for (final stroke in layer.strokes) {
-          if (!stroke.bounds.overlaps(area)) continue;
-          work += strokeWork(stroke);
-          if (work > _directWork) return false;
-        }
+      for (final stroke in surface.strokes) {
+        if (!stroke.bounds.overlaps(area)) continue;
+        work += strokeWork(stroke);
+        if (work > _directWork) return false;
       }
     }
     return true;
@@ -1135,19 +1428,12 @@ class TilePyramid {
     if (area.isEmpty) return true;
 
     var work = 0.0;
-    final strokes = <List<Stroke>>[];
-    for (final layer in surface.layers) {
-      final visible = <Stroke>[];
-      for (final stroke in layer.strokes) {
-        if (!stroke.bounds.overlaps(area)) continue;
-        work += strokeWork(stroke);
-        if (work > _directLeft) return false;
-        visible.add(stroke);
-      }
-      strokes.add(visible);
+    for (final stroke in surface.strokes) {
+      if (!stroke.bounds.overlaps(area)) continue;
+      work += strokeWork(stroke);
+      if (work > _directLeft) return false;
     }
     _directLeft -= work;
-
     canvas.save();
     if (missing != null) {
       final holes = ui.Path();
@@ -1167,12 +1453,10 @@ class TilePyramid {
       final steps = (2 * math.log(pixelScale) / math.ln2).ceil();
       pixelScale = math.pow(2, steps / 2).toDouble();
     }
-    final single = surface.isGroup ? null : surface.layers.single;
     final isolated =
-        single == null ||
-        single.needsIsolation ||
-        single.opacity < 0.999 ||
-        single.blendMode != LayerBlendMode.normal;
+        !surface.isPlain ||
+        surface.layers.single.needsIsolation ||
+        !LayerNode.isPlainPaint(paint);
     if (isolated) {
       canvas.saveLayer(
         area,
@@ -1185,21 +1469,21 @@ class TilePyramid {
     if (background != null) {
       canvas.drawRect(area, ui.Paint()..color = background);
     }
-    for (var i = 0; i < strokes.length; i++) {
-      if (strokes[i].isEmpty) continue;
-      final layer = surface.layers[i];
-      final apart =
-          surface.isGroup &&
-          (layer.opacity < 0.999 ||
-              layer.blendMode != LayerBlendMode.normal ||
-              layer.needsIsolation);
-      if (apart) {
-        canvas.saveLayer(area, DocumentRenderer.compositePaint(layer));
-      }
-      for (final stroke in strokes[i]) {
+    bool isEmpty(SketchLayer layer) =>
+        !layer.strokes.any((stroke) => stroke.bounds.overlaps(area));
+    final sink = CanvasSink.strokes(canvas, area, isEmpty: isEmpty, (
+      canvas,
+      layer,
+    ) {
+      for (final stroke in layer.strokes) {
+        if (!stroke.bounds.overlaps(area)) continue;
         StrokeRenderer.paint(canvas, stroke, pixelScale: pixelScale);
       }
-      if (apart) canvas.restore();
+    });
+    if (surface.isGroup) {
+      LayerNode.composeAll(surface.nodes, sink, fresh: background == null);
+    } else {
+      surface.nodes.single.compose(sink, paint: ui.Paint(), fresh: true);
     }
     if (isolated) canvas.restore();
     canvas.restore();
@@ -1244,8 +1528,9 @@ class TilePyramid {
     if (levels.isEmpty) return;
 
     final first = levels.first.grid;
-    final turned = first
-        .turnedBounds(view.visibleDocRect.intersect(view.docBounds));
+    final turned = first.turnedBounds(
+      view.visibleDocRect.intersect(view.docBounds),
+    );
     if (turned.isEmpty) return;
     canvas
       ..save()

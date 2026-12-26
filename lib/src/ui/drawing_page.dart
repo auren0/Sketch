@@ -2926,6 +2926,7 @@ class _DocumentPainter extends CustomPainter {
       externalLayers: selection.transformedLayers,
     );
     if (group) canvas.restore();
+    controller.paintMaskOverlay(canvas);
 
     canvas.restore();
 

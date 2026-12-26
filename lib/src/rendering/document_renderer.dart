@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import '../models/boxed_item.dart';
 import '../models/document.dart';
 import '../models/layer.dart';
+import '../models/layer_mask.dart';
+import 'layer_nodes.dart';
 import 'raster_images.dart';
 import 'stroke_renderer.dart';
 
@@ -22,7 +24,6 @@ abstract final class DocumentRenderer {
     SketchDocument document, {
     required LayerContentPainter paintLayerContent,
     bool includeBackground = false,
-    bool paintHiddenLayers = false,
     ui.Color? backgroundColor,
   }) {
     final bounds = document.bounds;
@@ -37,18 +38,35 @@ abstract final class DocumentRenderer {
 
     final group = isolatesLayers(document);
     if (group) canvas.saveLayer(bounds, ui.Paint());
-    for (final layer in document.layers) {
-      if (!layer.visible && !paintHiddenLayers) continue;
-      if (layer.opacity <= 0.001) continue;
+    paintLayers(canvas, document, paintLayerContent);
+    if (group) canvas.restore();
+  }
+
+  /// Paints all layers with their opacity, blend modes, groups and masks.
+  static void paintLayers(
+    ui.Canvas canvas,
+    SketchDocument document,
+    LayerContentPainter paintContent,
+  ) {
+    final bounds = document.bounds;
+    final layers = LayerNode.flat(document.layers);
+    if (layers == null) {
+      LayerNode.composeAll(
+        LayerNode.of(document.layers),
+        CanvasSink.strokes(canvas, bounds, paintContent),
+      );
+      return;
+    }
+    for (final layer in layers) {
+      if (!layer.visible || layer.opacity <= 0.001) continue;
       paintLayer(
         canvas,
         layer,
         bounds: bounds,
-        paintContent: paintLayerContent,
+        paintContent: paintContent,
         applyOpacity: true,
       );
     }
-    if (group) canvas.restore();
   }
 
   /// On a transparent canvas layers blend with each other only: what is drawn
@@ -60,14 +78,7 @@ abstract final class DocumentRenderer {
       );
 
   /// How a finished layer is put over what is below it.
-  static ui.Paint compositePaint(SketchLayer layer) => ui.Paint()
-    ..color = ui.Color.fromRGBO(
-      255,
-      255,
-      255,
-      layer.opacity.clamp(0.0, 1.0).toDouble(),
-    )
-    ..blendMode = layer.blendMode.mode;
+  static ui.Paint compositePaint(SketchLayer layer) => LayerNode.paintOf(layer);
 
   static void paintLayer(
     ui.Canvas canvas,
@@ -96,15 +107,15 @@ abstract final class DocumentRenderer {
     var strokes = 0;
     var points = 0;
     for (final layer in document.layers) {
-      strokes += layer.strokes.length;
-      for (final stroke in layer.strokes) {
+      for (final stroke in layer.items) {
+        strokes++;
         points += stroke.points.length;
       }
     }
     if (strokes >= 64 || points >= 6000) return true;
     var discs = 0;
     for (final layer in document.layers) {
-      for (final stroke in layer.strokes) {
+      for (final stroke in layer.items) {
         discs += StrokeRenderer.discCount(stroke);
       }
     }
@@ -243,28 +254,21 @@ abstract final class DocumentRenderer {
 
     final pixelScale = usesTriangles(document) ? scale : null;
     var remaining = maxStrokes;
-    for (final layer in document.layers) {
-      if (!layer.visible) continue;
-      DocumentRenderer.paintLayer(
-        canvas,
-        layer,
-        bounds: document.bounds,
-        applyOpacity: true,
-        paintContent: (contentCanvas, currentLayer) {
-          for (final stroke in currentLayer.strokes) {
-            // Images and texts are cheap and never dropped from previews.
-            if (stroke is! BoxedItem && remaining-- <= 0) continue;
-            StrokeRenderer.paint(
-              contentCanvas,
-              stroke,
-              previewScale: scale,
-              pixelScale: pixelScale,
-              images: images,
-            );
-          }
-        },
-      );
-    }
+    paintLayers(canvas, document, (contentCanvas, layer) {
+      final isMask = LayerMask.isMaskId(layer.id);
+      for (final stroke in layer.strokes) {
+        // Images and texts are cheap and never dropped from previews. Parts of
+        // a mask would show what is hidden.
+        if (stroke is! BoxedItem && !isMask && remaining-- <= 0) continue;
+        StrokeRenderer.paint(
+          contentCanvas,
+          stroke,
+          previewScale: scale,
+          pixelScale: pixelScale,
+          images: images,
+        );
+      }
+    });
 
     canvas.restore();
     canvas.restore();
