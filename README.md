@@ -13,6 +13,9 @@ your device. Google Drive sync is there if you want it.
   canvas.
 - **Layers:** create, rename, duplicate, reorder, hide, lock, clear and merge,
   per-layer opacity, 12 blend modes and alpha lock.
+- **Groups and masks:** nested groups (up to 8 levels) with their own opacity,
+  blend mode, visibility and lock; masks on layers and groups that are painted
+  with the usual tools; clipping to the layer below.
 - **Selection and transform:** rectangle and lasso (add, subtract, invert, all
   layers), move, rotate, scale and flip with a preview, then copy, cut, paste,
   duplicate or delete.
@@ -104,6 +107,7 @@ library the extension follows the format version:
 | `.sketch` | v3 | strokes and layers only |
 | `.sketch4` | v4 | images, fills, blend modes or alpha lock |
 | `.sketch5` | v5 | text |
+| `.sketch6` | v6 | groups, masks or clipped layers |
 
 Older versions of a project are migrated automatically. **Older builds of the
 app cannot open newer formats.** On the web, projects are stored in IndexedDB.
@@ -152,7 +156,8 @@ Performance can be measured with `flutter run --profile -t tool/stress_app.dart`
 
 ## Known limitations
 
-- No layer groups, masks or reference images yet.
+- No reference images yet.
+- Moving or transforming a selection does not take the mask of the layer along.
 - Large drawings look soft while zooming and for a fraction of a second after,
   until the sharp tiles are ready.
 - Text accepts only characters of the bundled fonts (no emoji or CJK).

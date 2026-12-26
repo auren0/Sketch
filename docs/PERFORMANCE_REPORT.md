@@ -498,3 +498,29 @@ layers in all 120 frames). Frame times are ms avg/p95.
 On Windows, drawings below 64 strokes and 6000 points are painted as vectors and
 were sharp already; the same holds on Android. `STRESS_NAV=25,40,150,1500` with
 `tool/stress_app.dart` repeats the measurement.
+
+## 17. Layer groups and masks (2026-12-26)
+
+Only groups with opacity, a blend mode or a mask are composited on their own;
+all others pass through and cost nothing. Content and masks have tiles of their
+own, so an edit of a mask bakes only the tiles under it again.
+
+`tool/stress_app.dart` with `STRESS_NAV=150,1500`, Windows, profile, Impeller,
+RTX 4060, 3 layers with 1500 strokes, ms avg/p95. "In a group" is the same
+drawing with `STRESS_GROUPS=true`: two of the layers have a mask and are in a
+group with 90% opacity and a mask, 40 strokes per mask.
+
+| Phase | Before | After | In a group |
+|---|---|---|---|
+| Zoom 1x to 4x | 3.5/5.5 | 3.3/4.7 | 3.3/4.8 |
+| Zoom out directly | 4.3/5.7 | 3.4/5.1 | 3.3/5.0 |
+| Pan at 4x | 4.3/11.4 | 5.1/12.1 | 4.3/7.3 |
+| Zoom out after pan | 3.4/4.9 | 3.4/5.2 | 3.3/5.1 |
+| Draw on top | 4.6/8.1 | 3.4/6.2 | 3.4/6.4 |
+| Open, until sharp | 2275 | 1481 | 1721 |
+| Tile cache after the test | 68 MB | 70 MB | 110 MB |
+
+The differences between before and after are noise: both bake the same tiles for
+the same phases. `tool/bench_scenarios.dart` (Skia, software) run in turns on
+both versions agrees within the spread of its runs, e.g. five layers with blend
+modes 34.3 and 43.9 ms before, 30.1 and 38.8 ms after.

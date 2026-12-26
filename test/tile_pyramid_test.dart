@@ -188,24 +188,32 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
 
-    RenderCounters.reset();
+    // Counts only the frame itself, not what is baked until the next one.
+    var replayed = 0;
+    Future<Uint8List> frame() => _render(controller, (canvas) {
+      RenderCounters.reset();
+      controller.paintDocumentLayers(canvas);
+      replayed = RenderCounters.strokes;
+    });
     for (var i = 0; i < 12; i++) {
       controller.zoomAt(centre, 0.85);
       if (i == 6) controller.rotateAt(centre, 0.4);
-      final shown = await _shown(controller);
+      final shown = await frame();
       // Zoomed in, the few strokes on screen are drawn to stay sharp. A frame
       // never replays much of the drawing of 600.
-      expect(RenderCounters.strokes, lessThan(200), reason: 'frame $i');
+      expect(replayed, lessThan(200), reason: 'frame $i');
       expect(
         _blockDifference(shown, await _direct(controller)),
         lessThan(30),
         reason: 'frame $i',
       );
-      RenderCounters.reset();
     }
-    // The whole drawing is on screen by now, which is too much to replay.
-    await _shown(controller);
-    expect(RenderCounters.strokes, 0);
+    // The whole drawing is on screen by now, which is too much to replay. The
+    // gesture has to go on: comparing pictures may take so long that the view
+    // comes to rest, and then a frame bakes missing tiles.
+    controller.zoomAt(centre, 0.99);
+    await frame();
+    expect(replayed, 0);
     await _settle(controller);
     expect(
       _difference(await _shown(controller), await _direct(controller)),

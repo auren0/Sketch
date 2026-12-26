@@ -9,6 +9,7 @@ import 'package:flutter/scheduler.dart';
 import '../models/brush.dart';
 import '../models/document.dart';
 import '../models/layer.dart';
+import '../models/layer_mask.dart';
 import '../models/stroke.dart';
 import 'debug_perf_metrics.dart';
 import 'drawing_controller.dart';
@@ -31,7 +32,11 @@ class StressConfig {
     this.longStrokeFrames = 480,
     this.phaseLimit = const Duration(seconds: 45),
     this.brushPhases = true,
+    this.groups = const bool.fromEnvironment('STRESS_GROUPS'),
   });
+
+  /// Whether the layers above the lowest are in a group with opacity and masks.
+  final bool groups;
 
   /// Whether the brush tests run before those of zooming and panning.
   final bool brushPhases;
@@ -239,7 +244,11 @@ class StressRunner {
   Future<void> _navigate(int layers) async {
     final tag = '${layers}L/${config.documentStrokes}str';
     await _load(
-      _document(layers: layers, strokes: config.documentStrokes),
+      _document(
+        layers: layers,
+        strokes: config.documentStrokes,
+        grouped: config.groups,
+      ),
       EditorTool.ink,
       settleName: '$tag open',
     );
@@ -424,7 +433,11 @@ class StressRunner {
     );
   }
 
-  static SketchDocument _document({required int layers, required int strokes}) {
+  static SketchDocument _document({
+    required int layers,
+    required int strokes,
+    bool grouped = false,
+  }) {
     final random = math.Random(7);
     final now = DateTime.utc(2026);
     final items = [
@@ -435,10 +448,23 @@ class StressRunner {
           visible: true,
           locked: false,
           opacity: layer.isOdd ? 0.8 : 1,
+          parentId: grouped && layer > 0 ? 'group' : null,
+          mask: grouped && layer > 0 ? _mask(layer, random) : null,
           strokes: List<Stroke>.unmodifiable([
             for (var i = 0; i < strokes ~/ layers; i++)
               _stroke('stress-$layer-$i', i, random),
           ]),
+        ),
+      if (grouped)
+        SketchLayer(
+          id: 'group',
+          name: 'Group',
+          visible: true,
+          locked: false,
+          opacity: 0.9,
+          strokes: const [],
+          isGroup: true,
+          mask: _mask(layers, random),
         ),
     ];
     return SketchDocument(
@@ -453,6 +479,14 @@ class StressRunner {
       updatedAt: now,
     );
   }
+
+  /// A mask that some strokes were painted on.
+  static LayerMask _mask(int layer, math.Random random) =>
+      LayerMask.revealAll.copyWith(
+        strokes: [
+          for (var i = 0; i < 40; i++) _stroke('mask-$layer-$i', i, random),
+        ],
+      );
 
   static Stroke _stroke(String id, int index, math.Random random) {
     // Eight in ten are lines, as in a sketch; the rest is shading.

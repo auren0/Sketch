@@ -11,6 +11,7 @@
 /// `--dart-define=STRESS_MEMORY_STROKES=0` the check that hundreds of long
 /// strokes fit into memory and `--dart-define=STRESS_EDITOR=false` the last.
 /// `STRESS_NAV` replaces the last part by zoom and pan tests of given sizes.
+/// `STRESS_GROUPS=true` puts the layers of those into a group with masks.
 library;
 
 import 'dart:async';
