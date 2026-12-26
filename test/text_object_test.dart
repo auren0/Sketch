@@ -55,12 +55,12 @@ void main() {
     expect(read.toJson(), item.toJson());
     expect(read.look, item.look);
 
-    for (var version = 1; version <= 4; version++) {
+    for (var version = 1; version <= 5; version++) {
       final old = _blank().toJson()..['version'] = version;
       expect(SketchDocument.fromJson(old).layers, hasLength(1));
     }
     expect(
-      () => SketchDocument.fromJson(_blank().toJson()..['version'] = 6),
+      () => SketchDocument.fromJson(_blank().toJson()..['version'] = 7),
       throwsFormatException,
     );
   });

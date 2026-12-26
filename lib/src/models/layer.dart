@@ -3,6 +3,7 @@ import 'dart:ui' show BlendMode;
 import 'package:flutter/foundation.dart';
 
 import 'ids.dart';
+import 'layer_mask.dart';
 import 'raster.dart';
 import 'stroke.dart';
 import 'text_item.dart';
@@ -47,6 +48,11 @@ class SketchLayer {
     required this.strokes,
     this.blendMode = LayerBlendMode.normal,
     this.alphaLock = false,
+    this.isGroup = false,
+    this.parentId,
+    this.collapsed = false,
+    this.clipped = false,
+    this.mask,
   });
 
   final String id;
@@ -64,6 +70,31 @@ class SketchLayer {
 
   /// Bottom-to-top rendering order is defined by the document's layer list.
   final List<Stroke> strokes;
+
+  /// A group holds no strokes; see `layer_tree.dart` for how it is stored.
+  final bool isGroup;
+
+  /// The group this layer or group is in.
+  final String? parentId;
+
+  /// The members of the group are not listed in the panel.
+  final bool collapsed;
+
+  /// Only shown where the next layer below that is not clipped has content.
+  final bool clipped;
+
+  final LayerMask? mask;
+
+  /// The mask if it has an effect.
+  LayerMask? get activeMask => (mask?.enabled ?? false) ? mask : null;
+
+  /// Everything painted, on the layer and on its mask.
+  Iterable<Stroke> get items =>
+      mask == null ? strokes : strokes.followedBy(mask!.strokes);
+
+  /// This needs a project format that older builds do not know.
+  bool get needsGroupFormat =>
+      isGroup || parentId != null || clipped || mask != null;
 
   bool get isEmpty => strokes.isEmpty;
 
@@ -83,6 +114,10 @@ class SketchLayer {
     List<Stroke>? strokes,
     LayerBlendMode? blendMode,
     bool? alphaLock,
+    bool? isGroup,
+    bool? collapsed,
+    bool? clipped,
+    LayerMask? mask,
   }) {
     return SketchLayer(
       id: id ?? this.id,
@@ -93,8 +128,34 @@ class SketchLayer {
       strokes: strokes ?? this.strokes,
       blendMode: blendMode ?? this.blendMode,
       alphaLock: alphaLock ?? this.alphaLock,
+      isGroup: isGroup ?? this.isGroup,
+      parentId: parentId,
+      collapsed: collapsed ?? this.collapsed,
+      clipped: clipped ?? this.clipped,
+      mask: mask ?? this.mask,
     );
   }
+
+  SketchLayer withParent(String? parentId) => _with(parentId, mask);
+
+  SketchLayer withMask(LayerMask? mask) => _with(parentId, mask);
+
+  /// [copyWith] cannot set these to null.
+  SketchLayer _with(String? parentId, LayerMask? mask) => SketchLayer(
+    id: id,
+    name: name,
+    visible: visible,
+    locked: locked,
+    opacity: opacity,
+    strokes: strokes,
+    blendMode: blendMode,
+    alphaLock: alphaLock,
+    isGroup: isGroup,
+    parentId: parentId,
+    collapsed: collapsed,
+    clipped: clipped,
+    mask: mask,
+  );
 
   Map<String, dynamic> toJson() {
     return {
@@ -106,6 +167,11 @@ class SketchLayer {
       // Optional: layers without them are written as before.
       if (blendMode != LayerBlendMode.normal) 'blend': blendMode.name,
       if (alphaLock) 'alphaLock': true,
+      if (isGroup) 'group': true,
+      'parent': ?parentId,
+      if (collapsed) 'collapsed': true,
+      if (clipped) 'clipped': true,
+      'mask': ?mask?.toJson(),
       'strokes': strokes
           .map((stroke) => stroke.toJson())
           .toList(growable: false),
@@ -117,26 +183,31 @@ class SketchLayer {
     required String fallbackName,
     required RasterAsset Function(String hash) resolveAsset,
   }) {
-    final rawStrokes = json['strokes'];
-    final strokes = <Stroke>[];
-    if (rawStrokes is List) {
-      for (final raw in rawStrokes) {
-        if (raw is Map) {
-          try {
-            final entry = Map<String, dynamic>.from(raw);
-            strokes.add(switch (entry['type']) {
-              RasterItem.type => RasterItem.fromJson(entry, resolveAsset),
-              TextItem.type => TextItem.fromJson(entry),
-              _ => Stroke.fromJson(entry),
-            });
-          } catch (error) {
-            debugPrint(
-              'Skipping corrupt stroke in layer ${json['id']}: $error',
-            );
+    List<Stroke> items(Object? rawStrokes) {
+      final strokes = <Stroke>[];
+      if (rawStrokes is List) {
+        for (final raw in rawStrokes) {
+          if (raw is Map) {
+            try {
+              final entry = Map<String, dynamic>.from(raw);
+              strokes.add(switch (entry['type']) {
+                RasterItem.type => RasterItem.fromJson(entry, resolveAsset),
+                TextItem.type => TextItem.fromJson(entry),
+                _ => Stroke.fromJson(entry),
+              });
+            } catch (error) {
+              debugPrint(
+                'Skipping corrupt stroke in layer ${json['id']}: $error',
+              );
+            }
           }
         }
       }
+      return List<Stroke>.unmodifiable(strokes);
     }
+
+    final isGroup = json['group'] == true;
+    final mask = json['mask'];
 
     return SketchLayer(
       id: json['id'] as String? ?? newId(),
@@ -146,9 +217,21 @@ class SketchLayer {
       visible: json['visible'] as bool? ?? true,
       locked: json['locked'] as bool? ?? false,
       opacity: _double(json['opacity'], 1).clamp(0.0, 1.0).toDouble(),
-      strokes: List<Stroke>.unmodifiable(strokes),
+      strokes: isGroup ? const [] : items(json['strokes']),
       blendMode: LayerBlendMode.fromName(json['blend']),
       alphaLock: json['alphaLock'] == true,
+      isGroup: isGroup,
+      parentId: json['parent'] as String?,
+      collapsed: json['collapsed'] == true,
+      clipped: json['clipped'] == true,
+      mask: mask is Map
+          ? LayerMask(
+              base: _double(mask['base'], 255).round().clamp(0, 255),
+              inverted: mask['inverted'] == true,
+              enabled: mask['disabled'] != true,
+              strokes: items(mask['strokes']),
+            )
+          : null,
     );
   }
 }

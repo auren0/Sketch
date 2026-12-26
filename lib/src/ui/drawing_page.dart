@@ -106,7 +106,7 @@ class _SaveState {
 int _projectPointCount(SketchDocument project) {
   var total = 0;
   for (final layer in project.layers) {
-    for (final stroke in layer.strokes) {
+    for (final stroke in layer.items) {
       total += stroke.points.length;
     }
   }

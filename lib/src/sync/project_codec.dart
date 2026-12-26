@@ -50,7 +50,7 @@ abstract final class ProjectCodec {
   static int _pointCount(SketchDocument doc) {
     var n = 0;
     for (final layer in doc.layers) {
-      for (final s in layer.strokes) {
+      for (final s in layer.items) {
         n += s.points.length;
       }
     }

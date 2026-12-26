@@ -19,7 +19,7 @@ String _encodeProjectJson(Map<String, dynamic> jsonMap) => jsonEncode(jsonMap);
 int _documentPointCount(SketchDocument project) {
   var total = 0;
   for (final layer in project.layers) {
-    for (final stroke in layer.strokes) {
+    for (final stroke in layer.items) {
       total += stroke.points.length;
     }
   }
@@ -42,8 +42,9 @@ final RegExp _assetReference = RegExp(r'"asset":"([0-9a-f]{64})"');
 /// Projects with images, blend modes or alpha lock are format v4 and live in `<id>.sketch4`, which older
 /// builds do not list (they would treat the file as damaged); the images are in
 /// `<id>.assets/`, one file per SHA-256, each written once. Projects with text
-/// are format v5 and live in `<id>.sketch5` in the same way. The last v3/v4
-/// file is kept aside as `.v3backup` / `.v4backup`.
+/// are format v5 and live in `<id>.sketch5`, those with layer groups, masks or
+/// clipping are v6 and live in `<id>.sketch6` in the same way. The last v3, v4
+/// or v5 file is kept aside as `.v3backup`, `.v4backup` or `.v5backup`.
 ///
 /// Existing projects in the legacy `liniya_projects_v1` SharedPreferences store are
 /// automatically migrated on first load, verified, and safely backed up without
@@ -281,7 +282,12 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
 
   static String? _projectIdOf(String path) {
     final name = path.substring(path.lastIndexOf(RegExp(r'[/\\]')) + 1);
-    for (final suffix in const ['.sketch', '.sketch4', '.sketch5']) {
+    for (final suffix in const [
+      '.sketch',
+      '.sketch4',
+      '.sketch5',
+      '.sketch6',
+    ]) {
       if (name.endsWith(suffix)) {
         return name.substring(0, name.length - suffix.length);
       }
@@ -289,8 +295,8 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
     return null;
   }
 
-  /// Reads `<id>.sketch5`, `.sketch4` and `.sketch`; if several exist the
-  /// newest wins.
+  /// Reads `<id>.sketch6`, `.sketch5`, `.sketch4` and `.sketch`; if several
+  /// exist the newest wins.
   Future<SketchDocument?> _loadNewest(
     Directory dir,
     String id, {
@@ -300,7 +306,7 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
   }) async {
     SketchDocument? best;
     String? bestJson;
-    for (final suffix in const ['sketch5', 'sketch4', 'sketch']) {
+    for (final suffix in const ['sketch6', 'sketch5', 'sketch4', 'sketch']) {
       final file = File('${dir.path}/$id.$suffix');
       if (!await file.exists()) continue;
 
@@ -390,8 +396,11 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
 
     final used = {...open.rasterAssets.keys};
     for (final name in [
+      'sketch6',
+      'sketch6.bak',
       'sketch5',
       'sketch5.bak',
+      'sketch5.v5backup',
       'sketch4',
       'sketch4.bak',
       'sketch4.v4backup',
@@ -511,7 +520,8 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
     final version = project.formatVersion;
     if (project.hasRaster) await _writeAssets(dir, project);
     final suffix = switch (version) {
-      kProjectFormatVersion => 'sketch5',
+      kProjectFormatVersion => 'sketch6',
+      kTextFormatVersion => 'sketch5',
       kImageFormatVersion => 'sketch4',
       _ => 'sketch',
     };
@@ -546,9 +556,14 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
       await _setAside(File('$base.sketch4'), '$base.sketch4.v4backup');
       await _deleteIfExists(File('$base.sketch4.bak'));
     }
+    if (version > kTextFormatVersion) {
+      await _setAside(File('$base.sketch5'), '$base.sketch5.v5backup');
+      await _deleteIfExists(File('$base.sketch5.bak'));
+    }
     for (final newer in [
       if (version < kImageFormatVersion) 'sketch4',
-      if (version < kProjectFormatVersion) 'sketch5',
+      if (version < kTextFormatVersion) 'sketch5',
+      if (version < kProjectFormatVersion) 'sketch6',
     ]) {
       await _deleteIfExists(File('$base.$newer'));
       await _deleteIfExists(File('$base.$newer.bak'));
@@ -607,6 +622,10 @@ class _NativeProjectStorage implements _ProjectStorageBackend {
       'sketch5',
       'sketch5.tmp',
       'sketch5.bak',
+      'sketch5.v5backup',
+      'sketch6',
+      'sketch6.tmp',
+      'sketch6.bak',
     ]) {
       try {
         await _deleteIfExists(File('${dir.path}/$id.$suffix'));

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show gzip;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -447,6 +448,32 @@ void main() {
     expect(jsonEncode(back.toJson()), jsonEncode(doc.toJson()));
   });
 
+  test('a file from a newer version is neither read nor overwritten', () async {
+    await drive.push(_doc('a', 'A', 1));
+    await engine.syncAll();
+
+    final json = _doc('a', 'From the future', 5).toJson()
+      ..['version'] = kProjectFormatVersion + 1;
+    final file = drive.files.values.single.meta;
+    final bytes = Uint8List.fromList(
+      gzip.encode(utf8.encode(jsonEncode(json))),
+    );
+    await drive.upload(
+      fileId: file.fileId,
+      projectId: 'a',
+      name: 'From the future',
+      updatedAtMs: file.updatedAtMs + 60000,
+      deleted: false,
+      bytes: bytes,
+    );
+    // Edited here as well, later than there.
+    local.docs['a'] = _doc('a', 'Mine', 30);
+    final report = await engine.syncAll();
+
+    expect(report.failed, 1);
+    expect(drive.files.values.single.bytes, bytes);
+    expect(local.docs['a']!.name, 'Mine');
+  });
   group('backoff', () {
     test(
       'retries retryable errors with growing delays then succeeds',

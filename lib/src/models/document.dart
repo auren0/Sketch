@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import 'ids.dart';
 import 'layer.dart';
+import 'layer_tree.dart';
 import 'raster.dart';
 import 'stroke.dart';
 import 'text_item.dart';
@@ -13,10 +14,12 @@ import 'text_item.dart';
 ///
 /// v1 was the original flat `DrawingProject` JSON. v2 adds document settings
 /// and a layer stack. v3 stores stroke points in a compact packed form
-/// (`pq`). v4 adds images in layers and v5 text objects; each is written only
-/// when a document needs it, so other projects stay readable by older builds.
+/// (`pq`). v4 adds images in layers, v5 text objects and v6 layer groups, masks
+/// and clipping; each is written only when a document needs it, so other
+/// projects stay readable by older builds.
 /// Older versions are read and migrated automatically on open.
-const int kProjectFormatVersion = 5;
+const int kProjectFormatVersion = 6;
+const int kTextFormatVersion = 5;
 const int kImageFormatVersion = 4;
 const int kVectorFormatVersion = 3;
 
@@ -106,16 +109,20 @@ class SketchDocument {
   bool get isEmpty => layers.every((layer) => layer.strokes.isEmpty);
 
   Iterable<RasterItem> get rasterItems =>
-      layers.expand((layer) => layer.strokes.whereType<RasterItem>());
+      layers.expand((layer) => layer.items.whereType<RasterItem>());
 
   bool get hasRaster => rasterItems.isNotEmpty;
 
   bool get hasText =>
-      layers.any((layer) => layer.strokes.any((s) => s is TextItem));
+      layers.any((layer) => layer.items.any((s) => s is TextItem));
+
+  bool get needsGroupFormat => layers.any((l) => l.needsGroupFormat);
 
   /// The oldest format that keeps everything of this document.
-  int get formatVersion => hasText
+  int get formatVersion => needsGroupFormat
       ? kProjectFormatVersion
+      : hasText
+      ? kTextFormatVersion
       : needsProtectedFormat
       ? kImageFormatVersion
       : kVectorFormatVersion;
@@ -123,6 +130,7 @@ class SketchDocument {
   /// Whether older builds would show this project wrongly or lose settings by
   /// saving it.
   bool get needsProtectedFormat =>
+      needsGroupFormat ||
       hasText ||
       hasRaster ||
       layers.any(
@@ -162,6 +170,16 @@ class SketchDocument {
   }
 
   int indexOfLayer(String id) => layers.indexWhere((layer) => layer.id == id);
+
+  /// Whether [layer] and all groups around it are visible.
+  bool isShown(SketchLayer layer) =>
+      layer.visible &&
+      LayerTree.ancestors(layers, layer).every((group) => group.visible);
+
+  /// Whether [layer] or a group around it is locked.
+  bool isLocked(SketchLayer layer) =>
+      layer.locked ||
+      LayerTree.ancestors(layers, layer).any((group) => group.locked);
 
   /// Creates a fresh document with one empty layer.
   factory SketchDocument.blank({
@@ -319,7 +337,8 @@ class SketchDocument {
     }
 
     // v1: a single flat stroke list at the document root.
-    if (parsedLayers.isEmpty) {
+    if (parsedLayers.every((layer) => layer.isGroup)) {
+      parsedLayers.clear();
       final legacyStrokes = <Stroke>[];
       final rawStrokes = documentJson['strokes'];
       if (rawStrokes is List) {
@@ -369,7 +388,7 @@ class SketchDocument {
       width: width,
       height: height,
       background: background,
-      layers: List<SketchLayer>.unmodifiable(parsedLayers),
+      layers: List<SketchLayer>.unmodifiable(LayerTree.repaired(parsedLayers)),
       activeLayerId: active,
       createdAt: createdAt,
       updatedAt: updatedAt,

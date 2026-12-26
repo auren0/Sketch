@@ -444,6 +444,10 @@ class SyncEngine {
       for (final key in const ['name', 'updatedAt', 'activeLayerId']) {
         json.remove(key);
       }
+      // Which groups are open in the panel is not content either.
+      for (final layer in json['layers'] as List) {
+        (layer as Map).remove('collapsed');
+      }
       return jsonEncode(json);
     }
 
