@@ -152,8 +152,6 @@ class LoopbackOAuthAuth extends AuthService {
   static Future<void> _openBrowser(String url) async {
     if (Platform.isWindows) {
       await Process.run('rundll32', ['url.dll,FileProtocolHandler', url]);
-    } else if (Platform.isMacOS) {
-      await Process.run('open', [url]);
     } else {
       await Process.run('xdg-open', [url]);
     }

@@ -30,7 +30,7 @@ final RegExp _assetReference = RegExp(r'"asset":"([0-9a-f]{64})"');
 
 /// Versioned project storage.
 ///
-/// On native platforms (Windows, macOS, Linux, Android, iOS), projects are stored
+/// On native platforms (Windows, Linux, Android), projects are stored
 /// as independent `.sketch` files in an application directory to prevent the severe
 /// I/O bottlenecks and Task Manager disk spikes caused by rewriting the entire
 /// library into `SharedPreferences` on every save.

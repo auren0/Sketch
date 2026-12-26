@@ -193,7 +193,9 @@ void main() {
       controller.zoomAt(centre, 0.85);
       if (i == 6) controller.rotateAt(centre, 0.4);
       final shown = await _shown(controller);
-      expect(RenderCounters.strokes, 0, reason: 'frame $i');
+      // Zoomed in, the few strokes on screen are drawn to stay sharp. A frame
+      // never replays much of the drawing of 600.
+      expect(RenderCounters.strokes, lessThan(200), reason: 'frame $i');
       expect(
         _blockDifference(shown, await _direct(controller)),
         lessThan(30),
@@ -201,6 +203,9 @@ void main() {
       );
       RenderCounters.reset();
     }
+    // The whole drawing is on screen by now, which is too much to replay.
+    await _shown(controller);
+    expect(RenderCounters.strokes, 0);
     await _settle(controller);
     expect(
       _difference(await _shown(controller), await _direct(controller)),

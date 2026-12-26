@@ -329,6 +329,15 @@ class TilePyramid {
 
   static const Duration _patience = Duration(milliseconds: 500);
 
+  /// [strokeWork] that one frame may draw straight from the strokes, which
+  /// keeps a view without tiles of its scale sharp. Above it stretched tiles
+  /// stand in, as replaying a large drawing takes several frames.
+  static const double _directWork = 32;
+
+  /// What is left of it in this frame, and whether all of the view fits.
+  double _directLeft = 0;
+  bool? _zoomFits;
+
   TileView? _view;
   final List<TileSurface> _surfaces = [];
   List<TileSurface> _wanted = const [];
@@ -608,6 +617,8 @@ class TilePyramid {
   set view(TileView view) {
     _view = view;
     _uncovered = false;
+    _directLeft = _directWork;
+    _zoomFits = null;
     _frame++;
     final (scale, origin) = view.overview;
     if (!view.rescaling) {
@@ -1083,6 +1094,118 @@ class TilePyramid {
 
   // --- Drawing --------------------------------------------------------------
 
+  /// Whether all strokes in [area] can be drawn within one frame.
+  bool _fits(ui.Rect area) {
+    var work = 0.0;
+    for (final surface in _shown) {
+      if (surface.external) continue;
+      for (final layer in surface.layers) {
+        for (final stroke in layer.strokes) {
+          if (!stroke.bounds.overlaps(area)) continue;
+          work += strokeWork(stroke);
+          if (work > _directWork) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /// Draws the parts of [surface] without tiles of the exact scale, the
+  /// [missing] ones or else everything on screen, from its strokes, so that
+  /// they are sharp at once. False when that is too much work for a frame.
+  bool _drawVectors(
+    ui.Canvas canvas,
+    TileSurface surface,
+    ui.Paint paint,
+    List<TileCoord>? missing,
+  ) {
+    final view = _view!;
+    final grid = missing == null ? null : _current!.grid;
+    var area = view.visibleDocRect.intersect(view.docBounds);
+    if (missing != null) {
+      var holes = grid!.tileDocBounds(missing.first.tx, missing.first.ty);
+      for (final coord in missing.skip(1)) {
+        holes = holes.expandToInclude(grid.tileDocBounds(coord.tx, coord.ty));
+      }
+      area = area.intersect(holes);
+    } else if (!(_zoomFits ??= _fits(area))) {
+      // All layers or none: a part of them would cost much and help little.
+      return false;
+    }
+    if (area.isEmpty) return true;
+
+    var work = 0.0;
+    final strokes = <List<Stroke>>[];
+    for (final layer in surface.layers) {
+      final visible = <Stroke>[];
+      for (final stroke in layer.strokes) {
+        if (!stroke.bounds.overlaps(area)) continue;
+        work += strokeWork(stroke);
+        if (work > _directLeft) return false;
+        visible.add(stroke);
+      }
+      strokes.add(visible);
+    }
+    _directLeft -= work;
+
+    canvas.save();
+    if (missing != null) {
+      final holes = ui.Path();
+      for (final coord in missing) {
+        holes.addRect(grid!.tileTurnedRect(coord.tx, coord.ty));
+      }
+      canvas
+        ..rotate(-grid!.rotation)
+        ..clipPath(holes, doAntiAlias: false)
+        ..rotate(grid.rotation);
+    }
+    // Triangles are kept per resolution. A view that stands still shares them
+    // with its tiles; a zoom uses them in steps of half an octave, the finer
+    // one, so that they are not made anew for every frame.
+    var pixelScale = view.scale * view.dpr;
+    if (missing == null) {
+      final steps = (2 * math.log(pixelScale) / math.ln2).ceil();
+      pixelScale = math.pow(2, steps / 2).toDouble();
+    }
+    final single = surface.isGroup ? null : surface.layers.single;
+    final isolated =
+        single == null ||
+        single.needsIsolation ||
+        single.opacity < 0.999 ||
+        single.blendMode != LayerBlendMode.normal;
+    if (isolated) {
+      canvas.saveLayer(
+        area,
+        ui.Paint()
+          ..color = paint.color
+          ..blendMode = paint.blendMode,
+      );
+    }
+    final background = surface.background;
+    if (background != null) {
+      canvas.drawRect(area, ui.Paint()..color = background);
+    }
+    for (var i = 0; i < strokes.length; i++) {
+      if (strokes[i].isEmpty) continue;
+      final layer = surface.layers[i];
+      final apart =
+          surface.isGroup &&
+          (layer.opacity < 0.999 ||
+              layer.blendMode != LayerBlendMode.normal ||
+              layer.needsIsolation);
+      if (apart) {
+        canvas.saveLayer(area, DocumentRenderer.compositePaint(layer));
+      }
+      for (final stroke in strokes[i]) {
+        StrokeRenderer.paint(canvas, stroke, pixelScale: pixelScale);
+      }
+      if (apart) canvas.restore();
+    }
+    if (isolated) canvas.restore();
+    canvas.restore();
+    return true;
+  }
+
   /// Draws [surface] onto a canvas that carries the view transform. Every
   /// pixel comes from one tile, so translucent layers do not add up.
   void draw(ui.Canvas canvas, TileSurface surface, ui.Paint paint) {
@@ -1100,7 +1223,6 @@ class TilePyramid {
       ]..sort((a, b) => _distance(a).compareTo(_distance(b))),
       if (_overview != current) ?_overview,
     ];
-    if (levels.isEmpty) return;
     paint
       ..isAntiAlias = false
       ..filterQuality = ui.FilterQuality.low;
@@ -1110,6 +1232,16 @@ class TilePyramid {
       missing = _drawExact(canvas, current, surface, paint);
       if (missing.isEmpty) return;
     }
+    if (_drawVectors(
+      canvas,
+      surface,
+      paint,
+      current == null ? null : missing,
+    )) {
+      return;
+    }
+    if (kPerfDiagnostics) RenderCounters.softDraws++;
+    if (levels.isEmpty) return;
 
     final first = levels.first.grid;
     final turned = first

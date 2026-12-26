@@ -8,7 +8,7 @@ AuthService createAuthService() {
   if (Platform.isAndroid) {
     return GoogleSignInAuth(serverClientId: GoogleOAuthConfig.webClientId);
   }
-  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+  if (Platform.isWindows || Platform.isLinux) {
     return LoopbackOAuthAuth(
       clientId: GoogleOAuthConfig.desktopClientId,
       clientSecret: GoogleOAuthConfig.desktopClientSecret,

@@ -473,3 +473,28 @@ drew, so small Windows times are not comparable; the large ones are.
   pixel of its tiles while the exact position is kept.
 - Impeller returns GPU buffers only when a frame is presented; benchmarks that
   render images without frames pile up gigabytes.
+## 16. Sharpness while zooming (2026-12-26)
+
+Stretched tiles stand in during a zoom because tiles of the new scale cannot be
+baked for every frame. Drawing everything from the strokes instead was measured
+and rejected: on an RTX 4060 (Windows, profile) zoom frames went from 3.3 ms to
+about 26 ms with 150 strokes, 90-110 ms with 500 and 500-800 ms (with gigabytes
+of memory) with 1500.
+
+`TilePyramid` therefore draws from the strokes only up to a `strokeWork` of 32
+per frame: small drawings on the web, and views zoomed far into large ones.
+`soft` counts the layer draws of a phase that used stretched tiles (360 = three
+layers in all 120 frames). Frame times are ms avg/p95.
+
+| Zoom 1x to 4x, 3 layers | Before | After |
+|---|---|---|
+| Web (skwasm), 25 strokes | 3.5/4.8, soft 360 | 3.6/5.3, soft **0** |
+| Web, 40 strokes | 3.9/6.1, soft 360 | 3.3/4.0, soft **48** |
+| Web, 150 strokes, zoom out after pan | 3.3/4.0, soft 360 | 5.2/6.2, soft **243** |
+| Windows, 150 strokes, zoom out after pan | 3.3/5.1, soft 360 | 5.6/11.6, soft **234** |
+| Android (Impeller, 60 Hz), 150 strokes | 16.7/22.2, soft 360 | 16.9/21.6, soft **225** |
+| 1500 strokes, any platform | soft 360 | unchanged |
+
+On Windows, drawings below 64 strokes and 6000 points are painted as vectors and
+were sharp already; the same holds on Android. `STRESS_NAV=25,40,150,1500` with
+`tool/stress_app.dart` repeats the measurement.

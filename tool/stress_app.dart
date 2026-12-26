@@ -10,6 +10,7 @@
 /// PERF overlay. `--dart-define=STRESS_MICRO=false` skips the first part,
 /// `--dart-define=STRESS_MEMORY_STROKES=0` the check that hundreds of long
 /// strokes fit into memory and `--dart-define=STRESS_EDITOR=false` the last.
+/// `STRESS_NAV` replaces the last part by zoom and pan tests of given sizes.
 library;
 
 import 'dart:async';
@@ -46,6 +47,10 @@ const int _memoryStrokes = int.fromEnvironment(
 );
 const bool _editor = bool.fromEnvironment('STRESS_EDITOR', defaultValue: true);
 
+/// Times only zooming and panning, for drawings of these many strokes, as in
+/// `--dart-define=STRESS_NAV=40,200,1500`.
+const String _navigationSizes = String.fromEnvironment('STRESS_NAV');
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(
@@ -72,7 +77,18 @@ Future<void> _run(DrawingController controller) async {
     StrokeRenderer.maxCacheBytes =
         controller.renderBudget.maxGeometryCacheBytes;
     if (_memoryStrokes > 0) await _runMemory(controller, line);
-    if (_editor) report.write(await StressRunner(controller).run());
+    if (_navigationSizes.isNotEmpty) {
+      for (final size in _navigationSizes.split(',')) {
+        final config = StressConfig(
+          documentStrokes: int.parse(size),
+          layerCounts: const [3],
+          brushPhases: false,
+        );
+        report.write(await StressRunner(controller, config: config).run());
+      }
+    } else if (_editor) {
+      report.write(await StressRunner(controller).run());
+    }
     final stamp = DateTime.now().millisecondsSinceEpoch;
     final path = await savePerfReport('sketch_stress_$stamp.txt', '$report');
     print('[Stress] saved $path');

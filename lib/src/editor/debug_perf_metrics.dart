@@ -21,7 +21,11 @@ abstract final class RenderCounters {
   /// Tiles that got only the newly committed strokes painted on top.
   static int tilesIncremental = 0;
 
+  /// Surfaces drawn partly from stretched tiles, or not at all.
+  static int softDraws = 0;
+
   static void reset() {
+    softDraws = 0;
     strokes = 0;
     strokeSaveLayers = 0;
     tilesBaked = 0;

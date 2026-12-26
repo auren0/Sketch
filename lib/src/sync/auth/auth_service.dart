@@ -29,7 +29,7 @@ abstract class AuthService {
   Future<String> accessToken({bool forceRefresh = false});
 }
 
-/// Used when sign-in cannot work (web build, iOS, missing client IDs).
+/// Used when sign-in cannot work (web build, missing client IDs).
 class UnavailableAuthService extends AuthService {
   UnavailableAuthService(this._reason);
   final AuthUnavailable _reason;

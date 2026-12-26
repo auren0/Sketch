@@ -761,17 +761,7 @@ class _ProjectsPageState extends State<ProjectsPage> {
                 )
               : AppBar(
                   titleSpacing: 20,
-                  title: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        FluentIcons.draw_image_24_regular,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 10),
-                      const Text('Sketch'),
-                    ],
-                  ),
+                  title: const Text('Sketch'),
                   actions: [
                     IconButton(
                       tooltip: s.selectProjects,

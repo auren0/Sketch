@@ -8,7 +8,9 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sketch/src/editor/debug_perf_metrics.dart';
 import 'package:sketch/src/editor/drawing_controller.dart';
+import 'package:sketch/src/editor/render_budget.dart';
 import 'package:sketch/src/models/brush.dart';
 import 'package:sketch/src/models/document.dart';
 import 'package:sketch/src/models/layer.dart';
@@ -339,6 +341,69 @@ void main() {
       worst = math.max(worst, (shown[i] - direct[i]).abs());
     }
     expect(worst, lessThanOrEqualTo(3));
+  });
+
+  test('a small tiled drawing is exact in the middle of a zoom', () async {
+    final blank = _document(_lines(8, 20));
+    final under = blank.layers.single;
+    final eraser = Stroke.fromBrush(
+      id: 'eraser',
+      brush: BrushSpec.defaults(EditorTool.eraser).copyWith(size: 20),
+      seed: 1,
+      points: const [
+        StrokePoint(position: Offset(20, 20), pressure: 1, tilt: 0),
+        StrokePoint(position: Offset(180, 180), pressure: 1, tilt: 0),
+      ],
+    );
+    final document = blank.withLayers([
+      under,
+      under.copyWith(
+        id: 'top',
+        strokes: [..._lines(5, 20), eraser],
+        blendMode: LayerBlendMode.multiply,
+        opacity: 0.6,
+      ),
+    ], active: 'top');
+    // The web budget draws every drawing from tiles.
+    final controller = DrawingController(
+      document: document,
+      budget: RenderBudget.select(web: true),
+    )
+      ..devicePixelRatio = 2
+      ..setViewSize(_view);
+    addTearDown(controller.dispose);
+
+    Future<List<int>> shown() => _screen(controller, (canvas) {
+      canvas.saveLayer(controller.document.bounds, Paint());
+      controller.paintDocumentLayers(canvas);
+      canvas.restore();
+    });
+    Future<void> settle() async {
+      await _settle();
+      for (var frame = 0; frame < 2000; frame++) {
+        await shown();
+        if (controller.isViewSettled) return;
+        await Future<void>.delayed(const Duration(milliseconds: 2));
+      }
+      fail('the view does not settle');
+    }
+
+    await settle();
+    final center = _view.center(Offset.zero);
+    for (final factor in [2.3, 0.6]) {
+      controller.zoomAt(center, factor);
+      RenderCounters.reset();
+      final moving = await shown();
+      expect(RenderCounters.softDraws, 0);
+      await settle();
+      final settled = await shown();
+      var sum = 0;
+      for (var i = 1; i < moving.length; i++) {
+        sum += (moving[i] - settled[i]).abs();
+      }
+      expect(sum / (moving.length - 1), lessThan(1), reason: 'zoom $factor');
+      expect(_energy(moving) / _energy(settled), greaterThan(0.95));
+    }
   });
 
   test('export is as sharp as a direct render', () async {

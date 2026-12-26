@@ -30,7 +30,11 @@ class StressConfig {
     this.gestureFrames = 120,
     this.longStrokeFrames = 480,
     this.phaseLimit = const Duration(seconds: 45),
+    this.brushPhases = true,
   });
+
+  /// Whether the brush tests run before those of zooming and panning.
+  final bool brushPhases;
 
   /// Strokes drawn over the same spot with each brush.
   final int strokes;
@@ -162,7 +166,7 @@ class StressRunner {
         'ms avg/p95/max; frame=between presented frames, '
         'queue=build end to raster start',
       );
-      for (final tool in _brushes) {
+      for (final tool in config.brushPhases ? _brushes : const <EditorTool>[]) {
         await _overpaint(tool);
         await _longStroke(tool);
       }
@@ -373,6 +377,7 @@ class StressRunner {
         'tiles=${RenderCounters.tilesBaked}(${RenderCounters.tileStrokes}str) '
         'tiles+=${RenderCounters.tilesIncremental} '
         'saveLayers=${RenderCounters.strokeSaveLayers} '
+        'soft=${RenderCounters.softDraws} '
         'cache=${(snapshot?.totalCacheBytes ?? 0) ~/ (1024 * 1024)}MB'
         '${memory > 0 ? ' rss=${memory}MB' : ''} '
         'path=${snapshot?.renderPath}';
