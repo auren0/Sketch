@@ -29,7 +29,7 @@ bool canvasSizeAllowed(SketchDocument document, int width, int height) {
 
 /// False when images turned by odd angles would be sheared by uneven scaling.
 bool canScaleFreely(SketchDocument document) =>
-    document.layers.every((layer) => layer.strokes.every(allowsFreeScale));
+    document.layers.every((layer) => layer.items.every(allowsFreeScale));
 
 /// Keeps the area [rect] (whole pixels) and drops what lies fully outside.
 SketchDocument cropCanvas(SketchDocument document, Rect rect) {
@@ -127,22 +127,20 @@ SketchDocument _transformed(
   final area = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
   // Duplicated layers share strokes, and keep sharing them.
   final done = Map<Stroke, Stroke>.identity();
+  List<Stroke> moved(List<Stroke> items) => List<Stroke>.unmodifiable([
+    for (final item in items)
+      if (done.putIfAbsent(item, () => transformItem(item, transform, center))
+          case final next when !discardOutside || next.bounds.overlaps(area))
+        next,
+  ]);
   return document.copyWith(
     width: width,
     height: height,
     layers: [
       for (final layer in document.layers)
         layer.copyWith(
-          strokes: List<Stroke>.unmodifiable([
-            for (final item in layer.strokes)
-              if (done.putIfAbsent(
-                    item,
-                    () => transformItem(item, transform, center),
-                  )
-                  case final next
-                  when !discardOutside || next.bounds.overlaps(area))
-                next,
-          ]),
+          strokes: moved(layer.strokes),
+          mask: layer.mask?.copyWith(strokes: moved(layer.mask!.strokes)),
         ),
     ],
   );

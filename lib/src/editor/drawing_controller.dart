@@ -12,6 +12,7 @@ import '../models/document.dart';
 import '../models/ids.dart';
 import '../models/layer.dart';
 import '../models/layer_mask.dart';
+import '../models/layer_tree.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
 import '../models/text_item.dart';
@@ -236,6 +237,9 @@ class _LayerCache {
     releaseScreen();
   }
 }
+
+/// Why nothing can be drawn on the active layer.
+enum DrawingBlock { hidden, locked, group, maskOff }
 
 enum LayerMergeResult {
   success,
@@ -466,6 +470,10 @@ class DrawingController extends ChangeNotifier {
   /// Applies what a tool only previews, before layers are combined.
   VoidCallback? commitPreview;
 
+  /// Set by the selection tool: the outline of what is selected, null when
+  /// nothing is.
+  List<ui.Offset>? Function()? selectedRegion;
+
   /// True while a fill, an import or a merge is being computed.
   final ValueNotifier<bool> rasterBusy = ValueNotifier<bool>(false);
   bool _shapeConstrain = false;
@@ -614,6 +622,8 @@ class DrawingController extends ChangeNotifier {
     _maskTargetId = value && activeLayer?.mask != null
         ? _document.activeLayerId
         : null;
+    // The selection tool only knows the content of layers.
+    if (editingMask) _selectTool = false;
     _tiledVersion = -1;
     canvasTick.ping();
     notifyListeners();
@@ -627,10 +637,27 @@ class DrawingController extends ChangeNotifier {
   /// New strokes stay within what the layer already shows.
   bool get _strokeKeepsAlpha =>
       !editingMask && (activeLayer?.alphaLock ?? false);
-  bool get activeLayerVisible => activeLayer?.visible ?? false;
-  bool get activeLayerLocked => activeLayer?.locked ?? true;
-  bool get canDrawOnActiveLayer =>
-      activeLayer != null && activeLayerVisible && !activeLayerLocked;
+  bool get activeLayerVisible {
+    final layer = activeLayer;
+    return layer != null && _document.isShown(layer);
+  }
+
+  bool get activeLayerLocked {
+    final layer = activeLayer;
+    return layer == null || _document.isLocked(layer);
+  }
+
+  bool get canDrawOnActiveLayer => drawingBlock == null;
+
+  /// Why nothing can be drawn now, null when it can.
+  DrawingBlock? get drawingBlock {
+    if (activeLayerLocked) return DrawingBlock.locked;
+    if (!activeLayerVisible) return DrawingBlock.hidden;
+    if (editingMask) {
+      return activeLayer!.mask!.enabled ? null : DrawingBlock.maskOff;
+    }
+    return activeLayer!.isGroup ? DrawingBlock.group : null;
+  }
 
   bool get fingerDrawing => _fingerDrawing;
   bool _fingerDrawing = true;
@@ -797,11 +824,17 @@ class DrawingController extends ChangeNotifier {
 
   /// The topmost text at [point] on a visible, unlocked layer.
   ({String layerId, TextItem item})? textAt(ui.Offset point) {
-    for (final layer in _document.layers.reversed) {
-      if (!layer.visible || layer.locked) continue;
-      for (final item in layer.strokes.reversed) {
+    final ids = editingMask
+        ? [if (canDrawOnActiveLayer) _strokeTargetId]
+        : [
+            for (final layer in _document.layers.reversed)
+              if (_document.isShown(layer) && !_document.isLocked(layer))
+                layer.id,
+          ];
+    for (final id in ids) {
+      for (final item in _itemsOf(id)!.reversed) {
         if (item is TextItem && itemAt([item], point, 0) != null) {
-          return (layerId: layer.id, item: item);
+          return (layerId: id, item: item);
         }
       }
     }
@@ -812,31 +845,56 @@ class DrawingController extends ChangeNotifier {
   bool addText(TextItem item) {
     if (!canDrawOnActiveLayer || item.text.trim().isEmpty) return false;
     _textLook = item.look;
-    _commitStrokes(activeLayer!.id, [item], 'Text');
+    _commitStrokes(_strokeTargetId, [_paintText(item)], 'Text');
     return true;
+  }
+
+  TextItem _paintText(TextItem item) => editingMask
+      ? item.copyWith(
+          look: item.look.copyWith(color: _paintColor(item.look.color)),
+        )
+      : item;
+
+  /// What is painted on a layer or, with the id of one, on a mask.
+  List<Stroke>? _itemsOf(String id) {
+    final layer = _document.layerById(LayerMask.layerIdOf(id));
+    return LayerMask.isMaskId(id) ? layer?.mask?.strokes : layer?.strokes;
+  }
+
+  /// The layer that [id] is or whose mask it is, with other content.
+  SketchLayer _withItems(String id, List<Stroke> items) {
+    final layer = _document.layerById(LayerMask.layerIdOf(id))!;
+    final strokes = List<Stroke>.unmodifiable(items);
+    return LayerMask.isMaskId(id)
+        ? layer.withMask(layer.mask!.copyWith(strokes: strokes))
+        : layer.copyWith(strokes: strokes);
   }
 
   /// Puts [next] in the place of [old], or removes [old] when null or blank.
   /// False when [old] is no longer there to be changed.
   bool replaceText(String layerId, TextItem old, TextItem? next) {
-    final layer = _document.layerById(layerId);
-    if (layer == null || !layer.visible || layer.locked) return false;
-    final index = layer.strokes.indexWhere((item) => identical(item, old));
+    final layer = _document.layerById(LayerMask.layerIdOf(layerId));
+    final items = _itemsOf(layerId);
+    if (layer == null ||
+        items == null ||
+        !_document.isShown(layer) ||
+        _document.isLocked(layer)) {
+      return false;
+    }
+    final index = items.indexWhere((item) => identical(item, old));
     if (index < 0) return false;
     final blank = next == null || next.text.trim().isEmpty;
     if (next != null) _textLook = next.look;
     cancelStroke();
-    final strokes = [...layer.strokes];
+    final strokes = [...items];
     if (blank) {
       strokes.removeAt(index);
     } else {
-      strokes[index] = next;
+      strokes[index] = _paintText(next);
     }
     _setDocument(
       _document
-          .withLayer(
-            layer.copyWith(strokes: List<Stroke>.unmodifiable(strokes)),
-          )
+          .withLayer(_withItems(layerId, strokes))
           .copyWith(updatedAt: DateTime.now()),
       historyLabel: blank ? 'Delete text' : 'Edit text',
     );
@@ -844,6 +902,7 @@ class DrawingController extends ChangeNotifier {
   }
 
   void selectSelectionTool() {
+    setEditingMask(false);
     _textTool = false;
     _selectTool = true;
     _fillTool = false;
@@ -1328,7 +1387,7 @@ class DrawingController extends ChangeNotifier {
   }) {
     final layer = _document.layerById(LayerMask.layerIdOf(layerId));
     final isMask = LayerMask.isMaskId(layerId);
-    final before = isMask ? layer?.mask?.strokes : layer?.strokes;
+    final before = _itemsOf(layerId);
     if (layer == null || before == null || strokes.isEmpty) {
       _scheduleQualityRefresh();
       canvasTick.ping();
@@ -1340,11 +1399,9 @@ class DrawingController extends ChangeNotifier {
       ];
     }
 
-    final newStrokes = List<Stroke>.unmodifiable([...before, ...strokes]);
-    final newLayer = isMask
-        ? layer.withMask(layer.mask!.copyWith(strokes: newStrokes))
-        : layer.copyWith(strokes: newStrokes);
+    final newLayer = _withItems(layerId, [...before, ...strokes]);
     final painted = isMask ? newLayer.mask!.asLayer(layer.id) : newLayer;
+    final newStrokes = painted.strokes;
     final nextDocument = _document
         .withLayer(newLayer)
         .copyWith(updatedAt: DateTime.now());
@@ -1602,16 +1659,17 @@ class DrawingController extends ChangeNotifier {
 
     rasterBusy.value = true;
     final version = _documentVersion;
-    final layerId = activeLayer!.id;
+    final layerId = _strokeTargetId;
     try {
       final item = await bucketFillItem(
         _document,
         point: documentPoint,
-        color: currentColor,
+        color: _paintColor(currentColor),
         settings: fillSettings,
+        mask: editingMask ? activeLayer!.mask : null,
       );
       if (_disposed) return RasterResult.outdated;
-      if (_documentVersion != version || _document.activeLayerId != layerId) {
+      if (_documentVersion != version || _strokeTargetId != layerId) {
         return RasterResult.outdated;
       }
       if (item == null) return RasterResult.nothing;
@@ -1698,8 +1756,11 @@ class DrawingController extends ChangeNotifier {
       );
       _setDocument(
         _document.copyWith(
-          layers: [..._document.layers]
-            ..insert(_document.activeLayerIndex + 1, layer),
+          layers: LayerTree.insertAbove(
+            _document.layers,
+            _document.activeLayerId,
+            [layer],
+          ),
           activeLayerId: layer.id,
           updatedAt: DateTime.now(),
         ),
@@ -2621,6 +2682,7 @@ class DrawingController extends ChangeNotifier {
 
   void _restoreDocument(SketchDocument document) {
     final previous = _document;
+    if (previous.activeLayerId != document.activeLayerId) _maskTargetId = null;
     _document = document;
     _followCanvasSize(previous);
     _documentVersion++;
@@ -2650,7 +2712,6 @@ class DrawingController extends ChangeNotifier {
   }
 
   void addLayer({String? name}) {
-    final index = _document.activeLayerIndex;
     final layer = SketchLayer(
       id: newId(),
       name: name == null ? _nextLayerName() : _uniqueLayerName(name),
@@ -2659,7 +2720,11 @@ class DrawingController extends ChangeNotifier {
       opacity: 1,
       strokes: const [],
     );
-    final layers = [..._document.layers]..insert(index + 1, layer);
+    final layers = LayerTree.insertAbove(
+      _document.layers,
+      _document.activeLayerId,
+      [layer],
+    );
     _setDocument(
       _document.copyWith(
         layers: layers,
@@ -2670,45 +2735,271 @@ class DrawingController extends ChangeNotifier {
     );
   }
 
+  /// Copies a layer, or a group with everything in it, to the place above it.
   void duplicateLayer(String id) {
     final index = _document.indexOfLayer(id);
     if (index < 0) return;
     final source = _document.layers[index];
-    final copy = source.copyWith(
-      id: newId(),
-      name: _uniqueLayerName('${source.name} copy'),
-      strokes: source.strokes,
-    );
-    final layers = [..._document.layers]..insert(index + 1, copy);
+    final sources = LayerTree.block(_document.layers, index);
+    final ids = {for (final layer in sources) layer.id: newId()};
+    final copies = [
+      for (final layer in sources)
+        layer
+            .withParent(ids[layer.parentId] ?? layer.parentId)
+            .copyWith(
+              id: ids[layer.id],
+              name: layer.id == id
+                  ? _uniqueLayerName('${source.name} copy')
+                  : null,
+            ),
+    ];
     _setDocument(
       _document.copyWith(
-        layers: layers,
-        activeLayerId: copy.id,
+        layers: LayerTree.insertAbove(
+          _document.layers,
+          id,
+          copies,
+          beside: true,
+        ),
+        activeLayerId: copies.last.id,
         updatedAt: DateTime.now(),
       ),
       historyLabel: 'Duplicate layer',
     );
   }
 
-  bool deleteLayer(String id) {
-    if (_document.layers.length <= 1) return false;
+  /// Whether a layer remains when [id] is deleted with its contents.
+  bool canDeleteLayer(String id) {
     final index = _document.indexOfLayer(id);
     if (index < 0) return false;
+    final gone = LayerTree.block(_document.layers, index);
+    int layersIn(List<SketchLayer> list) =>
+        list.where((l) => !l.isGroup).length;
+    return layersIn(_document.layers) > layersIn(gone);
+  }
+
+  /// Deletes a layer, or a group with everything in it.
+  bool deleteLayer(String id) {
+    if (!canDeleteLayer(id)) return false;
     cancelStroke();
-    final layers = [..._document.layers]..removeAt(index);
-    final currentActive = _document.activeLayer;
-    final active = _document.activeLayerId == id || currentActive == null
-        ? layers[(index - 1).clamp(0, layers.length - 1).toInt()]
-        : currentActive;
+    final index = _document.indexOfLayer(id);
+    final start = LayerTree.blockStart(_document.layers, index);
+    final layers = [..._document.layers]..removeRange(start, index + 1);
+    final below = layers.take(start).where((l) => !l.isGroup).lastOrNull;
     _setDocument(
       _document.copyWith(
         layers: layers,
-        activeLayerId: active.id,
+        activeLayerId: layers.any((l) => l.id == _document.activeLayerId)
+            ? null
+            : (below ?? layers.firstWhere((l) => !l.isGroup)).id,
         updatedAt: DateTime.now(),
       ),
       historyLabel: 'Delete layer',
     );
     return true;
+  }
+
+  // --- Groups ---------------------------------------------------------------
+
+  static SketchLayer _newGroup(String name) => SketchLayer(
+    id: newId(),
+    name: name,
+    visible: true,
+    locked: false,
+    opacity: 1,
+    strokes: const [],
+    isGroup: true,
+  );
+
+  /// Adds an empty group above the active layer and makes it active. False
+  /// when groups are nested too deeply there.
+  bool addGroup({required String name}) {
+    final group = _newGroup(_uniqueLayerName(name));
+    final layers = LayerTree.insertAbove(
+      _document.layers,
+      _document.activeLayerId,
+      [group],
+    );
+    final added = layers.firstWhere((l) => l.id == group.id);
+    if (LayerTree.depthOf(layers, added) >= kMaxGroupDepth) return false;
+    _setDocument(
+      _document.copyWith(
+        layers: layers,
+        activeLayerId: group.id,
+        updatedAt: DateTime.now(),
+      ),
+      historyLabel: 'Add group',
+    );
+    return true;
+  }
+
+  /// Puts the layers and groups [ids] into a new group. False when that is
+  /// nested too deeply.
+  bool groupLayers(Set<String> ids, {required String name}) => _arrange(
+    LayerTree.group(_document.layers, ids, _newGroup(_uniqueLayerName(name))),
+    'Group layers',
+  );
+
+  /// Removes a group but keeps what is in it.
+  bool ungroupLayer(String id) {
+    final layers = LayerTree.ungroup(_document.layers, id);
+    if (layers == null || !layers.any((l) => !l.isGroup)) return false;
+    if (_document.activeLayerId != id) return _arrange(layers, 'Ungroup');
+    final top = _document.layers.lastWhere(
+      (l) => l.parentId == id,
+      orElse: () => layers.lastWhere((l) => !l.isGroup),
+    );
+    _setDocument(
+      _document.copyWith(
+        layers: layers,
+        activeLayerId: top.id,
+        updatedAt: DateTime.now(),
+      ),
+      historyLabel: 'Ungroup',
+    );
+    return true;
+  }
+
+  /// Moves [id] with its contents next to or into [targetId]. False when that
+  /// is impossible or changes nothing.
+  bool moveLayerTo(String id, String targetId, LayerDrop place) => _arrange(
+    LayerTree.move(_document.layers, id, targetId, place),
+    'Reorder layers',
+  );
+
+  /// Takes a layer out of its group, to the place above it.
+  bool moveOutOfGroup(String id) {
+    final parentId = _document.layerById(id)?.parentId;
+    return parentId != null && moveLayerTo(id, parentId, LayerDrop.above);
+  }
+
+  bool _arrange(List<SketchLayer>? layers, String label) {
+    if (layers == null) return false;
+    _setDocument(
+      _document.copyWith(layers: layers, updatedAt: DateTime.now()),
+      historyLabel: label,
+    );
+    return true;
+  }
+
+  void setGroupCollapsed(String id, bool collapsed) {
+    final group = _document.layerById(id);
+    if (group == null || group.collapsed == collapsed) return;
+    _setDocument(_document.withLayer(group.copyWith(collapsed: collapsed)));
+  }
+
+  // --- Masks and clipping ---------------------------------------------------
+
+  void _setMask(SketchLayer layer, LayerMask? mask, String label) {
+    cancelStroke();
+    _setDocument(
+      _document
+          .withLayer(layer.withMask(mask))
+          .copyWith(updatedAt: DateTime.now()),
+      historyLabel: label,
+    );
+  }
+
+  /// Gives a layer without one a [mask], which is then what is painted on.
+  void addMask(String id, LayerMask mask) {
+    final layer = _document.layerById(id);
+    if (layer == null || layer.mask != null) return;
+    commitPreview?.call();
+    cancelStroke();
+    _setDocument(
+      _document
+          .withLayer(_document.layerById(id)!.withMask(mask))
+          .copyWith(activeLayerId: id, updatedAt: DateTime.now()),
+      historyLabel: 'Add mask',
+    );
+    setEditingMask(true);
+  }
+
+  /// Gives a layer a mask that only reveals what is selected.
+  Future<bool> addMaskFromSelection(String id) async {
+    if (rasterBusy.value || isDrawing) return false;
+    commitPreview?.call();
+    final region = selectedRegion?.call();
+    if (region == null || _document.layerById(id)?.mask != null) return false;
+    rasterBusy.value = true;
+    final version = _documentVersion;
+    try {
+      final item = await filledRegion(_document, region);
+      if (item == null || _disposed || _documentVersion != version) {
+        return false;
+      }
+      await RasterImageCache.main.load([..._document.rasterItems, item]);
+      if (_disposed || _documentVersion != version) return false;
+      addMask(id, LayerMask.hideAll.copyWith(strokes: [item]));
+      return true;
+    } finally {
+      if (!_disposed) rasterBusy.value = false;
+    }
+  }
+
+  void deleteMask(String id) {
+    final layer = _document.layerById(id);
+    if (layer?.mask == null) return;
+    _setMask(layer!, null, 'Delete mask');
+  }
+
+  void toggleMaskEnabled(String id) {
+    final layer = _document.layerById(id);
+    final mask = layer?.mask;
+    if (mask == null) return;
+    _setMask(layer!, mask.copyWith(enabled: !mask.enabled), 'Mask on or off');
+  }
+
+  void invertMask(String id) {
+    final layer = _document.layerById(id);
+    final mask = layer?.mask;
+    if (mask == null) return;
+    _setMask(layer!, mask.copyWith(inverted: !mask.inverted), 'Invert mask');
+  }
+
+  /// Removes from the layer what its mask hides, and the mask. A group becomes
+  /// a layer by that.
+  Future<LayerMergeResult> applyMask(String id) async {
+    commitPreview?.call();
+    final layer = _document.layerById(id);
+    final mask = layer?.activeMask;
+    if (layer == null || mask == null) return LayerMergeResult.nothing;
+    if (mask.strokes.isEmpty && mask.idleValue == 255 ||
+        !layer.isGroup && layer.strokes.isEmpty) {
+      deleteMask(id);
+      return LayerMergeResult.success;
+    }
+    final block = LayerTree.block(_document.layers, _document.indexOfLayer(id));
+    final blocked = _mergeBlock(block, [layer]);
+    if (blocked != null) return blocked;
+    return _merge(
+      [
+        ...block.take(block.length - 1),
+        layer.copyWith(
+          opacity: 1,
+          blendMode: LayerBlendMode.normal,
+          clipped: false,
+        ),
+      ],
+      merged: layer.withMask(null).copyWith(isGroup: false, collapsed: false),
+      label: 'Apply mask',
+    );
+  }
+
+  /// Whether [id] has something below it that it could be clipped to.
+  bool canClipLayer(String id) =>
+      LayerTree.siblingBelow(_document.layers, id) != null;
+
+  void toggleLayerClipped(String id) {
+    final layer = _document.layerById(id);
+    if (layer == null || !layer.clipped && !canClipLayer(id)) return;
+    cancelStroke();
+    _setDocument(
+      _document
+          .withLayer(layer.copyWith(clipped: !layer.clipped))
+          .copyWith(updatedAt: DateTime.now()),
+      historyLabel: 'Clip layer',
+    );
   }
 
   void renameLayer(String id, String name) {
@@ -2788,7 +3079,8 @@ class DrawingController extends ChangeNotifier {
 
   void clearLayer(String id) {
     final layer = _document.layerById(id);
-    if (layer == null || layer.locked || layer.strokes.isEmpty) return;
+    if (layer == null || layer.strokes.isEmpty) return;
+    if (_document.isLocked(layer)) return;
     _setDocument(
       _document
           .withLayer(layer.copyWith(strokes: const []))
@@ -2803,7 +3095,7 @@ class DrawingController extends ChangeNotifier {
     var changed = false;
     final layers = <SketchLayer>[];
     for (final layer in _document.layers) {
-      if (!layer.locked && layer.strokes.isNotEmpty) {
+      if (!_document.isLocked(layer) && layer.strokes.isNotEmpty) {
         layers.add(layer.copyWith(strokes: const []));
         changed = true;
       } else {
@@ -2817,47 +3109,119 @@ class DrawingController extends ChangeNotifier {
     );
   }
 
-  LayerMergeResult previewMergeDown(String id) {
-    final index = _document.indexOfLayer(id);
-    if (index <= 0) return LayerMergeResult.noLayerBelow;
-    final upper = _document.layers[index];
-    final lower = _document.layers[index - 1];
-
-    if (!upper.visible || !lower.visible) {
-      return LayerMergeResult.layerHidden;
-    }
-    if (upper.locked || lower.locked) {
-      return LayerMergeResult.layerLocked;
-    }
-    return LayerMergeResult.success;
+  /// What becomes one layer when [id] is merged down, and the layer it goes
+  /// into. Clipped layers keep their look only together with what they are
+  /// clipped to.
+  ({List<SketchLayer> roots, List<SketchLayer> sources, SketchLayer into})?
+  _mergeDownPlan(String id) {
+    final layers = _document.layers;
+    final upper = _document.layerById(id);
+    final lower = LayerTree.siblingBelow(layers, id);
+    if (upper == null || lower == null) return null;
+    final roots = upper.clipped
+        ? [lower, upper]
+        : [
+            ...LayerTree.clipUnit(layers, lower.id),
+            ...LayerTree.clipUnit(layers, id),
+          ];
+    return (
+      roots: roots,
+      sources: [
+        for (final root in roots) ...[
+          ...LayerTree.block(
+            layers,
+            _document.indexOfLayer(root.id),
+          ).where((l) => l.id != root.id),
+          // Both clipped to the same layer, which is not part of this.
+          lower.clipped && upper.clipped ? root.copyWith(clipped: false) : root,
+        ],
+      ],
+      into: roots.first,
+    );
   }
 
-  /// Whether the strokes of [layers] can simply be put into one list. Else
-  /// they must become an image to keep their look: blend modes and opacity
-  /// apply to a layer as a whole, and erasers, under-fills or alpha-locked
-  /// strokes of an upper layer would reach into the lower ones.
-  static bool _canJoin(List<SketchLayer> layers) =>
-      layers.every(
-        (l) => l.blendMode == LayerBlendMode.normal && l.opacity > 0.9999,
-      ) &&
-      layers.skip(1).every((l) => !l.needsIsolation);
+  /// Why [roots], of which [sources] are all entries, cannot be merged.
+  LayerMergeResult? _mergeBlock(
+    List<SketchLayer> sources,
+    List<SketchLayer> roots,
+  ) {
+    if (!roots.every(_document.isShown)) return LayerMergeResult.layerHidden;
+    if (sources.any(_document.isLocked)) return LayerMergeResult.layerLocked;
+    return null;
+  }
 
-  /// Whether merging [id] down turns the two layers into an image.
+  LayerMergeResult previewMergeDown(String id) {
+    final plan = _mergeDownPlan(id);
+    if (plan == null) return LayerMergeResult.noLayerBelow;
+    return _mergeBlock(plan.sources, plan.roots) ?? LayerMergeResult.success;
+  }
+
+  /// Whether the strokes of [sources] can simply be put into one list. Else
+  /// they must become an image to keep their look: masks, blend modes and
+  /// opacity apply to a layer as a whole, and erasers, under-fills or
+  /// alpha-locked strokes of an upper layer would reach into the lower ones.
+  static bool _canJoin(List<SketchLayer> sources) {
+    final layers = LayerNode.flat(sources);
+    return layers != null &&
+        layers.every(
+          (l) => l.blendMode == LayerBlendMode.normal && l.opacity > 0.9999,
+        ) &&
+        layers.skip(1).every((l) => !l.needsIsolation);
+  }
+
+  /// Whether merging [id] down turns the layers into an image.
   bool mergeDownMakesImage(String id) {
-    final index = _document.indexOfLayer(id);
-    return index > 0 &&
-        !_canJoin(_document.layers.sublist(index - 1, index + 1));
+    final plan = _mergeDownPlan(id);
+    return plan != null && !_canJoin(plan.sources);
   }
 
   Future<LayerMergeResult> mergeDown(String id) async {
     commitPreview?.call();
-    final check = previewMergeDown(id);
-    if (check != LayerMergeResult.success) return check;
-    final index = _document.indexOfLayer(id);
+    final plan = _mergeDownPlan(id);
+    if (plan == null) return LayerMergeResult.noLayerBelow;
+    final blocked = _mergeBlock(plan.sources, plan.roots);
+    if (blocked != null) return blocked;
     return _merge(
-      _document.layers.sublist(index - 1, index + 1),
-      into: _document.layers[index - 1],
+      plan.sources,
+      merged: _mergedInto(plan.into),
       label: 'Merge layer down',
+    );
+  }
+
+  /// Takes the place of [layer], with its opacity, mask and the like baked in.
+  static SketchLayer _mergedInto(SketchLayer layer) => SketchLayer(
+    id: layer.id,
+    name: layer.name,
+    visible: true,
+    locked: false,
+    opacity: 1,
+    strokes: const [],
+    alphaLock: layer.alphaLock,
+    parentId: layer.parentId,
+    clipped: layer.clipped,
+  );
+
+  List<SketchLayer> _membersOf(String groupId) => [
+    for (final layer in _document.layers)
+      if (LayerTree.isInside(_document.layers, layer, groupId)) layer,
+  ];
+
+  /// Whether merging the group [id] turns it into an image.
+  bool mergeGroupMakesImage(String id) => !_canJoin(_membersOf(id));
+
+  /// Turns a group into one layer that keeps its opacity, blend mode and mask.
+  Future<LayerMergeResult> mergeGroup(String id) async {
+    commitPreview?.call();
+    final group = _document.layerById(id);
+    if (group == null || !group.isGroup) return LayerMergeResult.nothing;
+    final members = _membersOf(id);
+    if (members.every((l) => l.isGroup)) return LayerMergeResult.nothing;
+    final blocked = _mergeBlock([...members, group], [group]);
+    if (blocked != null) return blocked;
+    return _merge(
+      members,
+      merged: group.copyWith(isGroup: false, collapsed: false),
+      label: 'Merge group',
     );
   }
 
@@ -2865,31 +3229,76 @@ class DrawingController extends ChangeNotifier {
   /// into a new top layer while the originals are only hidden.
   Future<LayerMergeResult> mergeVisible({String? copyName}) async {
     commitPreview?.call();
-    final visible = [
-      for (final layer in _document.layers)
-        if (layer.visible) layer,
+    final layers = _document.layers;
+    final sources = [
+      for (final layer in layers)
+        if (_document.isShown(layer)) layer,
     ];
+    final visible = sources.where((l) => !l.isGroup).toList();
     if (visible.isEmpty) return LayerMergeResult.nothing;
     if (copyName == null) {
-      if (visible.any((l) => l.locked)) return LayerMergeResult.layerLocked;
-      if (visible.length == 1 && _canJoin(visible)) {
+      if (sources.any((l) => l.locked)) return LayerMergeResult.layerLocked;
+      if (sources.length == 1 && _canJoin(sources)) {
         return LayerMergeResult.nothing;
       }
     }
-    final active = _document.activeLayer;
+    final active = activeLayer;
+    final into = active != null && visible.contains(active)
+        ? active
+        : visible.last;
+    if (copyName == null) {
+      // Groups stay when something hidden is in them. The result goes above
+      // all groups around its place, as nothing may change its look.
+      final root = LayerTree.ancestors(layers, into).lastOrNull ?? into;
+      return _merge(
+        sources,
+        merged: _mergedInto(into).withParent(null).copyWith(clipped: false),
+        label: 'Merge visible',
+        place: (merged) {
+          final gone = {for (final layer in visible) layer.id};
+          final kept = <SketchLayer>[];
+          for (final layer in layers) {
+            final emptied =
+                layer.isGroup &&
+                !kept.any((l) => l.parentId == layer.id) &&
+                layers.any((l) => l.parentId == layer.id);
+            if (!gone.contains(layer.id) && !emptied) {
+              // What it was clipped to may be gone.
+              kept.add(layer.clipped ? layer.copyWith(clipped: false) : layer);
+            }
+            if (layer.id == root.id) kept.add(merged);
+          }
+          return kept;
+        },
+      );
+    }
     return _merge(
-      visible,
-      into: active != null && active.visible ? active : visible.last,
-      copyName: copyName,
+      sources,
+      merged: _mergedInto(into)
+          .withParent(null)
+          .copyWith(
+            id: newId(),
+            name: _uniqueLayerName(copyName),
+            clipped: false,
+          ),
       label: 'Merge visible',
+      place: (merged) => [
+        for (final layer in layers)
+          layer.visible && layer.parentId == null
+              ? layer.copyWith(visible: false)
+              : layer,
+        merged,
+      ],
     );
   }
 
+  /// Puts the content of [sources] into [merged], which takes the place of the
+  /// layer with its id unless [place] says otherwise.
   Future<LayerMergeResult> _merge(
     List<SketchLayer> sources, {
-    required SketchLayer into,
+    required SketchLayer merged,
     required String label,
-    String? copyName,
+    List<SketchLayer> Function(SketchLayer merged)? place,
   }) async {
     if (rasterBusy.value || isDrawing) return LayerMergeResult.busy;
     final version = _documentVersion;
@@ -2902,7 +3311,9 @@ class DrawingController extends ChangeNotifier {
     try {
       final List<Stroke> strokes;
       if (join) {
-        strokes = [for (final layer in sources) ...layer.strokes];
+        strokes = [
+          for (final layer in LayerNode.flat(sources)!) ...layer.strokes,
+        ];
       } else {
         final item = await flattenLayers(_document, sources);
         if (_disposed || _documentVersion != version) {
@@ -2911,29 +3322,19 @@ class DrawingController extends ChangeNotifier {
         strokes = [?item];
       }
 
-      final merged = SketchLayer(
-        id: copyName == null ? into.id : newId(),
-        name: copyName == null ? into.name : _uniqueLayerName(copyName),
-        visible: true,
-        locked: false,
-        opacity: 1,
+      final result = merged.copyWith(
         strokes: List<Stroke>.unmodifiable(strokes),
-        alphaLock: into.alphaLock,
       );
       final ids = {for (final layer in sources) layer.id};
-      final layers = copyName == null
-          ? [
-              for (final layer in _document.layers)
-                if (layer.id == into.id)
-                  merged
-                else if (!ids.contains(layer.id))
-                  layer,
-            ]
-          : [
-              for (final layer in _document.layers)
-                ids.contains(layer.id) ? layer.copyWith(visible: false) : layer,
-              merged,
-            ];
+      final layers =
+          place?.call(result) ??
+          [
+            for (final layer in _document.layers)
+              if (layer.id == result.id)
+                result
+              else if (!ids.contains(layer.id))
+                layer,
+          ];
       final next = _document.copyWith(
         layers: layers,
         activeLayerId: merged.id,
@@ -2962,31 +3363,26 @@ class DrawingController extends ChangeNotifier {
     if (oldIndex < 0 || oldIndex >= display.length) return;
     final target = newIndex.clamp(0, display.length - 1).toInt();
     if (target == oldIndex) return;
-    final layer = display.removeAt(oldIndex);
-    display.insert(target, layer);
-    final storage = display.reversed.toList(growable: false);
-    _setDocument(
-      _document.copyWith(layers: storage, updatedAt: DateTime.now()),
-      historyLabel: 'Reorder layers',
+    moveLayerTo(
+      display[oldIndex].id,
+      display[target].id,
+      target < oldIndex ? LayerDrop.above : LayerDrop.below,
     );
   }
 
+  /// Moves a layer one place up (1) or down (-1), out of its group when it is
+  /// the last one there.
   void moveLayer(String id, int direction) {
-    final index = _document.indexOfLayer(id);
-    if (index < 0) return;
-    final target = (index + direction)
-        .clamp(0, _document.layers.length - 1)
-        .toInt();
-    if (target == index) return;
-    final layers = [..._document.layers];
-    final layer = layers.removeAt(index);
-    layers.insert(target, layer);
-    _setDocument(
-      _document.copyWith(layers: layers, updatedAt: DateTime.now()),
-      historyLabel: 'Reorder layers',
-    );
+    final layers = _document.layers;
+    final up = direction > 0;
+    final target =
+        (up
+            ? LayerTree.siblingAbove(layers, id)?.id
+            : LayerTree.siblingBelow(layers, id)?.id) ??
+        _document.layerById(id)?.parentId;
+    if (target == null) return;
+    moveLayerTo(id, target, up ? LayerDrop.above : LayerDrop.below);
   }
-
   // ---------------------------------------------------------------------------
   // Document-level operations
   // ---------------------------------------------------------------------------
@@ -3038,6 +3434,7 @@ class DrawingController extends ChangeNotifier {
 
   void loadDocument(SketchDocument document, {bool resetViewport = true}) {
     cancelStroke();
+    _maskTargetId = null;
     _document = document;
     _documentVersion++;
     _history.clear();
@@ -3055,6 +3452,7 @@ class DrawingController extends ChangeNotifier {
   void _setDocument(SketchDocument next, {String? historyLabel}) {
     if (identical(next, _document)) return;
     final previous = _document;
+    if (previous.activeLayerId != next.activeLayerId) _maskTargetId = null;
     _document = next;
     if (historyLabel != null) _history.record(previous, historyLabel);
     _followCanvasSize(previous);
@@ -3066,7 +3464,7 @@ class DrawingController extends ChangeNotifier {
 
   String _nextLayerName() {
     final used = _document.layers.map((layer) => layer.name).toSet();
-    var index = _document.layers.length + 1;
+    var index = _document.layers.where((layer) => !layer.isGroup).length + 1;
     while (used.contains('Layer $index')) {
       index++;
     }

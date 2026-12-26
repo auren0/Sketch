@@ -130,22 +130,50 @@ abstract final class LayerTree {
     return null;
   }
 
-  /// Adds [added], top-level entries included, directly above [anchorId]; a
-  /// group as anchor takes them in as its topmost members.
+  /// Adds the entries [added] with their contents directly above [anchorId].
+  /// An open group as anchor takes them in as its topmost members, unless they
+  /// are to be put [beside] it.
   static List<SketchLayer> insertAbove(
     List<SketchLayer> layers,
     String anchorId,
-    List<SketchLayer> added,
-  ) {
+    List<SketchLayer> added, {
+    bool beside = false,
+  }) {
     final index = indexOf(layers, anchorId);
     if (index < 0) return [...layers, ...added];
     final anchor = layers[index];
-    final parentId = anchor.isGroup ? anchor.id : anchor.parentId;
+    final into = anchor.isGroup && !anchor.collapsed && !beside;
+    // Clipped layers above must not lose what they are clipped to.
+    final clipped = !into && (siblingAbove(layers, anchorId)?.clipped ?? false);
     final ids = {for (final layer in added) layer.id};
-    return [...layers]..insertAll(anchor.isGroup ? index : index + 1, [
+    SketchLayer placed(SketchLayer layer) => layer
+        .withParent(into ? anchor.id : anchor.parentId)
+        .copyWith(clipped: clipped ? true : null);
+    return [...layers]..insertAll(into ? index : index + 1, [
       for (final layer in added)
-        ids.contains(layer.parentId) ? layer : layer.withParent(parentId),
+        ids.contains(layer.parentId) ? layer : placed(layer),
     ]);
+  }
+
+  /// The entries at the level of [id] from the one it is clipped to, or
+  /// itself, up to the last one that is clipped to the same.
+  static List<SketchLayer> clipUnit(List<SketchLayer> layers, String id) {
+    var base = _byId(layers, id);
+    if (base == null) return const [];
+    while (base!.clipped) {
+      final below = siblingBelow(layers, base.id);
+      if (below == null) break;
+      base = below;
+    }
+    final result = [base];
+    for (
+      var next = siblingAbove(layers, base.id);
+      next != null && next.clipped;
+      next = siblingAbove(layers, next.id)
+    ) {
+      result.add(next);
+    }
+    return result;
   }
 
   /// Puts the entries [ids] with their contents into [group], which takes the

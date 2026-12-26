@@ -62,6 +62,14 @@ class LayerNode {
         : null;
   }
 
+  /// Whether the members of [group] can be painted as if it did not exist.
+  static bool passesThrough(SketchLayer group, {required bool hasClips}) =>
+      group.isGroup &&
+      !hasClips &&
+      group.activeMask == null &&
+      group.opacity >= 0.999 &&
+      group.blendMode == LayerBlendMode.normal;
+
   static List<LayerNode> _build(List<SketchLayer> layers) {
     final groups = {
       for (final layer in layers)
@@ -100,13 +108,7 @@ class LayerNode {
         }
         final made = node(base, clips);
         if (made == null) continue;
-        final passesThrough =
-            base.isGroup &&
-            clips.isEmpty &&
-            made.layer.mask == null &&
-            base.opacity >= 0.999 &&
-            base.blendMode == LayerBlendMode.normal;
-        if (passesThrough) {
+        if (passesThrough(base, hasClips: clips.isNotEmpty)) {
           result.addAll(made.children);
         } else {
           result.add(made);

@@ -6,12 +6,14 @@ import 'package:image/image.dart' as img;
 import '../models/document.dart';
 import '../models/ids.dart';
 import '../models/layer.dart';
+import '../models/layer_tree.dart';
 import '../models/raster.dart';
 import '../rendering/document_renderer.dart';
+import '../rendering/layer_nodes.dart';
 
-/// Flattens [sources], visible layers of [document] in paint order, into one
-/// image that looks exactly like them when painted normally in their place.
-/// Returns null when they show nothing.
+/// Flattens [sources], neighbouring entries of [document] with their contents
+/// in paint order, into one image that looks exactly like them when painted
+/// normally in their place. Returns null when they show nothing.
 ///
 /// A blend mode depends on what lies below, so such layers are rendered over it
 /// and the backdrop is then removed again (only the blended colour stays).
@@ -19,25 +21,40 @@ Future<RasterItem?> flattenLayers(
   SketchDocument document,
   List<SketchLayer> sources,
 ) async {
+  final layers = document.layers;
+  final ids = {for (final layer in sources) layer.id};
+  final first = document.indexOfLayer(sources.first.id);
+  // Blend modes reach no further than the group that is composited as a whole.
+  final scope = LayerTree.ancestors(layers, layers[first])
+      .where(
+        (group) =>
+            !ids.contains(group.id) &&
+            !LayerNode.passesThrough(
+              group,
+              hasClips:
+                  group.clipped ||
+                  (LayerTree.siblingAbove(layers, group.id)?.clipped ?? false),
+            ),
+      )
+      .firstOrNull;
   final below = [
-    for (final layer in document.layers.take(
-      document.indexOfLayer(sources.first.id),
-    ))
-      if (layer.visible) layer,
+    for (final layer in layers.take(first))
+      if (document.isShown(layer) &&
+          (scope == null || LayerTree.isInside(layers, layer, scope.id)))
+        layer,
   ];
+  final hasBackground = scope == null && !document.background.transparent;
   final overBackdrop =
-      sources.any((l) => l.blendMode != LayerBlendMode.normal) &&
-      (!document.background.transparent || below.isNotEmpty);
-
+      LayerNode.of(sources)
+          .any((node) => node.layer.blendMode != LayerBlendMode.normal) &&
+      (hasBackground || below.isNotEmpty);
   Future<Uint8List> render(
     List<SketchLayer> layers, {
     required bool background,
   }) async {
     final image = await DocumentRenderer.renderToImage(
       // A document needs a layer, even an empty one.
-      document.withLayers(
-        layers.isEmpty ? [sources.first.copyWith(strokes: const [])] : layers,
-      ),
+      document.withLayers(layers.isEmpty ? [_emptyLayer] : layers),
       includeBackground: background,
       triangles: DocumentRenderer.usesTriangles(document),
     );
@@ -48,9 +65,11 @@ Future<RasterItem?> flattenLayers(
 
   final result = await compute(_encode, (
     alone: await render(sources, background: false),
-    backdrop: overBackdrop ? await render(below, background: true) : null,
+    backdrop: overBackdrop
+        ? await render(below, background: hasBackground)
+        : null,
     composite: overBackdrop
-        ? await render([...below, ...sources], background: true)
+        ? await render([...below, ...sources], background: hasBackground)
         : null,
     width: document.width,
     height: document.height,
@@ -64,6 +83,15 @@ Future<RasterItem?> flattenLayers(
     position: ui.Offset(result.left.toDouble(), result.top.toDouble()),
   );
 }
+
+const SketchLayer _emptyLayer = SketchLayer(
+  id: '',
+  name: '',
+  visible: true,
+  locked: false,
+  opacity: 1,
+  strokes: [],
+);
 
 /// All buffers are premultiplied RGBA of the canvas.
 ({Uint8List png, int left, int top, int width, int height})? _encode(

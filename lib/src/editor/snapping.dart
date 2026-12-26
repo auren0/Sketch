@@ -87,7 +87,7 @@ class Snapper {
     var points = 0;
     search:
     for (final layer in document.layers.reversed) {
-      if (!layer.visible) continue;
+      if (!document.isShown(layer)) continue;
       for (final item in layer.strokes.reversed) {
         if (item.isEraser || (exclude?.contains(item) ?? false)) continue;
         points += item.points.length;

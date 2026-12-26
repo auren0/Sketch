@@ -6,6 +6,7 @@ import '../models/boxed_item.dart';
 import '../models/document.dart';
 import '../models/ids.dart';
 import '../models/layer.dart';
+import '../models/layer_tree.dart';
 import '../models/raster.dart';
 import '../models/stroke.dart';
 import '../models/text_item.dart';
@@ -39,6 +40,7 @@ class SelectionController extends ChangeNotifier {
   SelectionController(this.editor) {
     editor.addListener(_onEditorChanged);
     editor.commitPreview = apply;
+    editor.selectedRegion = () => hasSelection ? _region ?? corners : null;
   }
 
   final DrawingController editor;
@@ -64,6 +66,9 @@ class SelectionController extends ChangeNotifier {
   Map<String, List<LayerRun>>? _plan;
   final Map<LayerRun, (ui.Picture?, ui.Image?, ui.Rect)> _previews = {};
   ui.Path? _outline;
+
+  /// The area that was drawn to make this selection.
+  List<ui.Offset>? _region;
   bool _applying = false;
   bool _disposed = false;
 
@@ -134,8 +139,8 @@ class SelectionController extends ChangeNotifier {
     final document = editor.document;
     return [
       for (final layer in document.layers)
-        if (layer.visible &&
-            !layer.locked &&
+        if (document.isShown(layer) &&
+            !document.isLocked(layer) &&
             (_allLayers || layer.id == document.activeLayerId))
           layer,
     ];
@@ -153,6 +158,7 @@ class SelectionController extends ChangeNotifier {
             if (!item.isEraser && itemIntersects(item, polygon, bounds)) item,
         },
     }, mode ?? _mode);
+    if ((mode ?? _mode) == SelectionMode.replace) _region = [...polygon];
   }
 
   /// Selects the topmost item at [point], or deselects on empty space.
@@ -236,6 +242,7 @@ class SelectionController extends ChangeNotifier {
     _dropPreviews();
     _transform = BoxTransform.identity;
     _outline = null;
+    _region = null;
     ui.Rect? box;
     for (final item in selectedItems) {
       final rect = itemBox(item);
@@ -561,7 +568,7 @@ class SelectionController extends ChangeNotifier {
             transformItem(copyItem(item), move, ui.Offset.zero),
         ]),
     ];
-    final layers = [...document.layers];
+    var layers = [...document.layers];
     final active = document.layers[document.activeLayerIndex];
     final inserted = <SketchLayer>[];
     String activeId;
@@ -569,8 +576,10 @@ class SelectionController extends ChangeNotifier {
       (c) =>
           c.any((s) => s.isEraser || s.atop || (s is RasterItem && s.behind)),
     );
-    if (copies.length == 1 && !isolated) {
-      if (!active.visible || active.locked) return PasteResult.blocked;
+    if (copies.length == 1 && !isolated && !active.isGroup) {
+      if (!document.isShown(active) || document.isLocked(active)) {
+        return PasteResult.blocked;
+      }
       final next = active.copyWith(
         strokes: List<Stroke>.unmodifiable([
           ...active.strokes,
@@ -599,7 +608,7 @@ class SelectionController extends ChangeNotifier {
           ),
         );
       }
-      layers.insertAll(document.activeLayerIndex + 1, inserted);
+      layers = LayerTree.insertAbove(layers, active.id, inserted);
       activeId = inserted.last.id;
     }
 
@@ -645,8 +654,8 @@ class SelectionController extends ChangeNotifier {
       final layer = document.layerById(entry.key);
       if (layer == null ||
           !identical(layer.strokes, entry.value.source) ||
-          !layer.visible ||
-          layer.locked) {
+          !document.isShown(layer) ||
+          document.isLocked(layer)) {
         _clear();
         return;
       }
@@ -662,6 +671,7 @@ class SelectionController extends ChangeNotifier {
     _disposed = true;
     editor.removeListener(_onEditorChanged);
     editor.commitPreview = null;
+    editor.selectedRegion = null;
     _dropPreviews();
     super.dispose();
   }
