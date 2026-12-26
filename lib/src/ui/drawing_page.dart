@@ -33,6 +33,7 @@ import 'panels/canvas_panel.dart';
 import 'panels/fill_panel.dart';
 import 'panels/selection_bar.dart';
 import 'panels/layers_panel.dart';
+import 'panels/mask_controls.dart';
 import 'panels/shape_panel.dart';
 import 'panels/symmetry_panel.dart';
 import 'rename_project_dialog.dart';
@@ -973,7 +974,12 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
 
   void _blocked() {
     final s = AppStrings.of(context);
-    _showMessage(controller.activeLayerLocked ? s.layerLocked : s.layerHidden);
+    _showMessage(switch (controller.drawingBlock) {
+      DrawingBlock.locked => s.layerLocked,
+      DrawingBlock.group => s.groupActive,
+      DrawingBlock.maskOff => s.maskOff,
+      DrawingBlock.hidden || null => s.layerHidden,
+    });
   }
 
   void _eyedropperEmpty() {
@@ -1282,14 +1288,18 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                         left: margin + 80,
                         right: margin + 80,
                         top: top + 64,
-                        child: Center(
-                          child: SelectionBar(
-                            selection: selection,
-                            onPaste: _pasteSelection,
-                            onDuplicate: _duplicateSelection,
-                            onCopy: () => unawaited(_copySelection()),
-                            onCut: () => unawaited(_copySelection(cut: true)),
-                          ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            SelectionBar(
+                              selection: selection,
+                              onPaste: _pasteSelection,
+                              onDuplicate: _duplicateSelection,
+                              onCopy: () => unawaited(_copySelection()),
+                              onCut: () => unawaited(_copySelection(cut: true)),
+                            ),
+                            MaskBar(controller: controller),
+                          ],
                         ),
                       ),
                     Positioned(
@@ -1340,6 +1350,7 @@ class _DrawingPageState extends State<DrawingPage> with WidgetsBindingObserver {
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.end,
                             children: [
+                              Center(child: MaskBar(controller: controller)),
                               Center(
                                 child: SelectionBar(
                                   selection: selection,

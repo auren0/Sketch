@@ -453,7 +453,7 @@ void main() {
       await tester.tap(find.text('Умножение').last);
       await tester.pumpAndSettle();
 
-      final lock = find.byType(FilterChip);
+      final lock = find.widgetWithText(FilterChip, 'α');
       await tester.ensureVisible(lock);
       await tester.pumpAndSettle();
       await tester.tap(lock);

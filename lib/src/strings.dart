@@ -662,11 +662,6 @@ class AppStrings {
       _t('Поднять слой', 'Move layer up', 'Ebene nach oben');
   String get moveLayerDown =>
       _t('Опустить слой', 'Move layer down', 'Ebene nach unten');
-  String get dragToReorder => _t(
-    'Перетащите, чтобы изменить порядок',
-    'Drag to reorder',
-    'Ziehen zum Sortieren',
-  );
   String get renameLayerTitle =>
       _t('Название слоя', 'Layer name', 'Ebenenname');
   String deleteLayerTitle(String name) =>
@@ -731,6 +726,124 @@ class AppStrings {
     'The canvas is too large to merge: reduce it to 4096 px',
     'Leinwand zu groß zum Zusammenführen: auf 4096 px verkleinern',
   );
+  String get newGroup => _t('Новая группа', 'New group', 'Neue Gruppe');
+  String get groupName => _t('Группа', 'Group', 'Gruppe');
+  String get groupLayers =>
+      _t('Сгруппировать', 'Group layers', 'Ebenen gruppieren');
+  String layersChosen(int count) =>
+      _t('Выбрано: $count', 'Selected: $count', 'Ausgewählt: $count');
+  String get ungroup =>
+      _t('Разгруппировать', 'Ungroup', 'Gruppierung aufheben');
+  String get mergeGroup =>
+      _t('Объединить группу', 'Merge group', 'Gruppe zusammenführen');
+  String get mergeGroupTitle =>
+      _t('Объединить группу?', 'Merge group?', 'Gruppe zusammenführen?');
+  String get mergeGroupBody => _t(
+    'Группа станет одним слоем. Действие можно отменить.',
+    'The group becomes a single layer. You can undo this.',
+    'Die Gruppe wird zu einer Ebene. Dies kann rückgängig gemacht werden.',
+  );
+  String get mergeGroupImageBody => _t(
+    'Группа станет одним слоем с изображением, чтобы вид не изменился: штрихи '
+        'перестанут редактироваться по отдельности. Действие можно отменить.',
+    'The group becomes a single layer with an image so that nothing changes '
+        'visually: its strokes can no longer be edited one by one. You can '
+        'undo this.',
+    'Die Gruppe wird zu einer Ebene mit einem Bild, damit das Aussehen gleich '
+        'bleibt: Einzelne Striche sind dann nicht mehr bearbeitbar. Dies kann '
+        'rückgängig gemacht werden.',
+  );
+  String get moveToGroup =>
+      _t('Переместить в группу…', 'Move to group…', 'In Gruppe verschieben…');
+  String get moveOutOfGroup =>
+      _t('Вынести из группы', 'Move out of group', 'Aus Gruppe herausnehmen');
+  String get expandGroup =>
+      _t('Развернуть группу', 'Expand group', 'Gruppe aufklappen');
+  String get collapseGroup =>
+      _t('Свернуть группу', 'Collapse group', 'Gruppe zuklappen');
+  String get deleteGroupBody => _t(
+    'Удалить группу вместе с её слоями или только разгруппировать? Действие '
+        'можно отменить.',
+    'Delete the group with its layers, or only ungroup them? You can undo '
+        'this.',
+    'Gruppe mit ihren Ebenen löschen oder nur die Gruppierung aufheben? Dies '
+        'kann rückgängig gemacht werden.',
+  );
+  String get deleteWithLayers =>
+      _t('Удалить со слоями', 'Delete with layers', 'Mit Ebenen löschen');
+  String get groupTooDeep => _t(
+    'Слишком много вложенных групп',
+    'Groups are nested too deeply',
+    'Gruppen sind zu tief verschachtelt',
+  );
+  String get groupActive => _t(
+    'Выбрана группа. Выберите в ней слой, чтобы рисовать',
+    'A group is selected. Choose a layer to draw on',
+    'Eine Gruppe ist ausgewählt. Wählen Sie eine Ebene zum Zeichnen',
+  );
+  String get dragLayersHint => _t(
+    'Перетащите, чтобы изменить порядок. Удерживайте слой, чтобы выбрать '
+        'несколько',
+    'Drag to reorder. Hold a layer to select several',
+    'Ziehen zum Sortieren. Ebene halten, um mehrere auszuwählen',
+  );
+  String get clipLayer => _t(
+    'Обрезать по слою ниже',
+    'Clip to the layer below',
+    'Auf Ebene darunter beschneiden',
+  );
+  String get clipNothingBelow => _t(
+    'Под этим слоем нет слоя, по которому можно обрезать',
+    'There is no layer below to clip to',
+    'Darunter gibt es keine Ebene zum Beschneiden',
+  );
+  String get mask => _t('Маска', 'Mask', 'Maske');
+  String get addMask => _t('Добавить маску', 'Add mask', 'Maske hinzufügen');
+  String get maskRevealAll =>
+      _t('Показать всё', 'Reveal all', 'Alles einblenden');
+  String get maskHideAll => _t('Скрыть всё', 'Hide all', 'Alles ausblenden');
+  String get maskFromSelection =>
+      _t('Из выделения', 'From selection', 'Aus Auswahl');
+  String get maskNoSelection => _t(
+    'Сначала выделите область инструментом выделения',
+    'Select an area with the selection tool first',
+    'Wählen Sie zuerst einen Bereich mit dem Auswahlwerkzeug',
+  );
+  String get editLayerContent =>
+      _t('Рисовать на слое', 'Paint on the layer', 'Auf Ebene malen');
+  String get editMask =>
+      _t('Рисовать на маске', 'Paint on the mask', 'Auf Maske malen');
+  String get editingMask =>
+      _t('Рисование на маске', 'Painting on the mask', 'Malen auf Maske');
+  String get maskHint => _t(
+    'Белый показывает, чёрный скрывает',
+    'White reveals, black hides',
+    'Weiß zeigt, Schwarz verbirgt',
+  );
+  String get maskWhite => _t('Показывать', 'Reveal', 'Einblenden');
+  String get maskGray =>
+      _t('Наполовину', 'Half transparent', 'Halbtransparent');
+  String get maskBlack => _t('Скрывать', 'Hide', 'Ausblenden');
+  String get maskOverlay => _t(
+    'Подсветить скрытое',
+    'Highlight hidden areas',
+    'Verborgenes hervorheben',
+  );
+  String get invertMask =>
+      _t('Инвертировать маску', 'Invert mask', 'Maske umkehren');
+  String get disableMask =>
+      _t('Отключить маску', 'Disable mask', 'Maske deaktivieren');
+  String get enableMask =>
+      _t('Включить маску', 'Enable mask', 'Maske aktivieren');
+  String get applyMask => _t('Применить маску', 'Apply mask', 'Maske anwenden');
+  String get deleteMask => _t('Удалить маску', 'Delete mask', 'Maske löschen');
+  String get maskOff => _t(
+    'Маска отключена. Включите её, чтобы рисовать на ней',
+    'The mask is disabled. Enable it to paint on it',
+    'Die Maske ist deaktiviert. Aktivieren Sie sie, um darauf zu malen',
+  );
+  String get maskApplied =>
+      _t('Маска применена', 'Mask applied', 'Maske angewendet');
   String get alphaLock =>
       _t('Блокировка прозрачности', 'Lock transparency', 'Transparenz sperren');
   String blendModeName(LayerBlendMode mode) => switch (mode) {

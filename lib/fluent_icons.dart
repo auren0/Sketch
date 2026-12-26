@@ -72,6 +72,38 @@ abstract final class FluentIcons {
     58740,
     fontFamily: _fontFamily,
   );
+  static const IconData folder_24_regular = IconData(
+    62489,
+    fontFamily: _fontFamily,
+  );
+  static const IconData folder_add_24_regular = IconData(
+    62493,
+    fontFamily: _fontFamily,
+  );
+  static const IconData folder_arrow_right_24_regular = IconData(
+    58957,
+    fontFamily: _fontFamily,
+  );
+  static const IconData folder_arrow_up_24_regular = IconData(
+    58962,
+    fontFamily: _fontFamily,
+  );
+  static const IconData group_24_regular = IconData(
+    62566,
+    fontFamily: _fontFamily,
+  );
+  static const IconData group_dismiss_24_regular = IconData(
+    59081,
+    fontFamily: _fontFamily,
+  );
+  static const IconData transparency_square_24_regular = IconData(
+    984608,
+    fontFamily: _fontFamily,
+  );
+  static const IconData arrow_down_left_24_regular = IconData(
+    61771,
+    fontFamily: _fontFamily,
+  );
   static const IconData folder_open_24_regular = IconData(
     62511,
     fontFamily: _fontFamily,
