@@ -4,6 +4,18 @@ A clean, fast drawing app with stylus support, built with Flutter. It runs on
 Windows, Android and the web, works fully offline and keeps your drawings on
 your device. Google Drive sync is there if you want it.
 
+## Download
+
+Get the Windows and Android builds from
+[GitHub Releases](https://github.com/auren0/Sketch/releases).
+
+- **Windows (x64):** unzip the archive and run `Sketch.exe`. Keep the files next
+  to it.
+- **Android:** open the APK and allow installing from unknown sources when asked.
+
+Google Drive sync is optional; the app works without signing in. To set it up for
+your own build, see [`docs/SYNC_SETUP.md`](docs/SYNC_SETUP.md).
+
 ## Features
 
 - **Brushes:** pencil, ink pen, marker, highlighter, airbrush, pixel brush and a
@@ -177,3 +189,8 @@ Unmodified files from the projects or
 | Roboto Mono | SIL OFL 1.1 | `assets/fonts/RobotoMono/OFL.txt` |
 | Lora | SIL OFL 1.1 | `assets/fonts/Lora/OFL.txt` |
 | Caveat | SIL OFL 1.1 | `assets/fonts/Caveat/OFL.txt` |
+
+## License
+
+The code is released under the [MIT License](LICENSE). Bundled fonts keep their
+own licenses (see above).

@@ -48,3 +48,10 @@ app.*.map.json
 
 # Local Google OAuth client IDs (never commit)
 /google_oauth.json
+
+# Android release signing (never commit)
+/android/key.properties
+*.jks
+
+# Release artifacts
+/build_release/

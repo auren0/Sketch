@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../fluent_icons.dart';
+import '../app_version.dart';
 import '../settings.dart';
 import '../storage/project_store.dart';
 import '../strings.dart';
@@ -222,6 +223,14 @@ class SettingsPage extends StatelessWidget {
                         FluentIcons.arrow_counterclockwise_24_regular,
                       ),
                       label: Text(s.showTipsAgain),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    'Sketch $appVersion',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
                     ),
                   ),
                 ],
