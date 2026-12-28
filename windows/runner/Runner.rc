@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.example" "\0"
+            VALUE "CompanyName", "auren0" "\0"
             VALUE "FileDescription", "Sketch" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "sketch" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 auren0. MIT License." "\0"
             VALUE "OriginalFilename", "Sketch.exe" "\0"
-            VALUE "ProductName", "sketch" "\0"
+            VALUE "ProductName", "Sketch" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
