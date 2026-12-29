@@ -87,11 +87,12 @@ Get the builds from [GitHub Releases](https://github.com/auren0/Sketch/releases)
 
 | Platform | File |
 |---|---|
-| Windows (x64) | `Sketch-<version>-windows-x64.zip` |
+| Windows (x64), recommended | `Sketch-<version>-windows-setup.exe` |
+| Windows (x64), portable | `Sketch-<version>-windows-x64.zip` |
 | Android, most phones | `Sketch-<version>-android-arm64-v8a.apk` |
 | Android, if unsure | `Sketch-<version>-android.apk` (universal) |
 
-- **Windows:** unzip the archive and run `Sketch.exe`. Keep the other files next to it.
+- **Windows:** run the installer; it installs for the current user without administrator rights, and uninstalling keeps your drawings. For the portable version, unzip the archive and run `Sketch.exe`, keeping the other files next to it.
 - **Android:** open the APK and allow installing from unknown sources when asked.
 
 ## Build from source
@@ -111,6 +112,7 @@ For development, use `flutter run -d windows`, `-d chrome` or `-d <android-devic
 - **Google Drive sync** needs your own OAuth client IDs. Copy `google_oauth.example.json` to `google_oauth.json`, fill it in and add `--dart-define-from-file=google_oauth.json` to the run or build command. See [docs/SYNC_SETUP.md](docs/SYNC_SETUP.md). Without the file the app works, only sign-in is unavailable.
 - **Web:** there is no Drive sync. Multi-threaded rendering needs the `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, as in [firebase.json](firebase.json).
 - macOS, iOS and Linux are not officially built.
+- **Windows installer:** build the release, copy `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` into `build/windows/x64/runner/Release`, then run `ISCC.exe /DAppVersion=<version from pubspec.yaml> installer\installer.iss` ([Inno Setup](https://jrsoftware.org/isinfo.php) 6.3+). The result is written to `build_release/`.
 
 ## File formats
 

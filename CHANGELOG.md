@@ -12,3 +12,4 @@ First public release, for Windows, Android and the web.
 - Export to PNG, JPEG, project files and ZIP.
 - Optional Google Drive sync for Windows and Android, without Firebase.
 - English, Russian and German; light, dark and OLED themes.
+- Windows installer (no administrator rights) and a portable ZIP.

@@ -87,11 +87,12 @@ Sketch подойдёт тем, кто хочет делать наброски,
 
 | Платформа | Файл |
 |---|---|
-| Windows (x64) | `Sketch-<версия>-windows-x64.zip` |
+| Windows (x64), рекомендуется | `Sketch-<версия>-windows-setup.exe` |
+| Windows (x64), портативная версия | `Sketch-<версия>-windows-x64.zip` |
 | Android, большинство телефонов | `Sketch-<версия>-android-arm64-v8a.apk` |
 | Android, если не уверены | `Sketch-<версия>-android.apk` (универсальный) |
 
-- **Windows:** распакуйте архив и запустите `Sketch.exe`. Остальные файлы должны лежать рядом с ним.
+- **Windows:** запустите установщик: он ставит приложение для текущего пользователя без прав администратора, а при удалении рисунки сохраняются. Для портативной версии распакуйте архив и запустите `Sketch.exe`; остальные файлы должны лежать рядом с ним.
 - **Android:** откройте APK и, когда система спросит, разрешите установку из неизвестных источников.
 
 ## Сборка из исходников
@@ -111,6 +112,7 @@ flutter build web --release --wasm
 - **Синхронизация с Google Drive** требует собственных OAuth client ID. Скопируйте `google_oauth.example.json` в `google_oauth.json`, заполните его и добавьте к команде запуска или сборки `--dart-define-from-file=google_oauth.json`. Подробности в [docs/SYNC_SETUP.md](docs/SYNC_SETUP.md). Без этого файла приложение работает, недоступен только вход в аккаунт.
 - **Web:** синхронизации с Drive нет. Для многопоточной отрисовки нужны заголовки `Cross-Origin-Opener-Policy` и `Cross-Origin-Embedder-Policy`, пример есть в [firebase.json](firebase.json).
 - Сборки для macOS, iOS и Linux официально не выпускаются.
+- **Установщик для Windows:** соберите релиз, скопируйте `msvcp140.dll`, `vcruntime140.dll` и `vcruntime140_1.dll` в `build/windows/x64/runner/Release` и выполните `ISCC.exe /DAppVersion=<версия из pubspec.yaml> installer\installer.iss` (нужен [Inno Setup](https://jrsoftware.org/isinfo.php) 6.3+). Результат появится в `build_release/`.
 
 ## Форматы файлов
 
