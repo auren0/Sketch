@@ -1,196 +1,139 @@
-# Sketch
+<div align="center">
 
-A clean, fast drawing app with stylus support, built with Flutter. It runs on
-Windows, Android and the web, works fully offline and keeps your drawings on
-your device. Google Drive sync is there if you want it.
+<img src="docs/images/logo.png" alt="Sketch logo" width="128">
 
-## Download
+<h1>Sketch</h1>
 
-Get the Windows and Android builds from
-[GitHub Releases](https://github.com/auren0/Sketch/releases).
+A fast cross-platform drawing app for Windows, Android and Web, with layers, groups, masks and optional Google Drive sync.
 
-- **Windows (x64):** unzip the archive and run `Sketch.exe`. Keep the files next
-  to it.
-- **Android:** open the APK and allow installing from unknown sources when asked.
+English | [Русский](README.ru.md)
 
-Google Drive sync is optional; the app works without signing in. To set it up for
-your own build, see [`docs/SYNC_SETUP.md`](docs/SYNC_SETUP.md).
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Android%20%7C%20Web-lightgrey)
+![Flutter](https://img.shields.io/badge/Flutter-02569B?logo=flutter&logoColor=white)
+[![Release](https://img.shields.io/github/v/release/auren0/Sketch)](https://github.com/auren0/Sketch/releases)
+[![Stars](https://img.shields.io/github/stars/auren0/Sketch?style=flat)](https://github.com/auren0/Sketch/stargazers)
+
+</div>
+
+---
+
+Sketch is a drawing app for anyone who wants to sketch, paint or take visual notes with a stylus, a finger or a mouse. It is offline-first: drawings stay on your device and no account is needed. If you want them on several devices, Windows and Android can sync through your own Google Drive, without Firebase or any server in between.
 
 ## Features
 
-- **Brushes:** pencil, ink pen, marker, highlighter, airbrush, pixel brush and a
-  true eraser. Size, opacity, hardness, stabilizer, spacing, pressure and tilt
-  per brush, built-in presets and recent brushes.
-- **Color:** HSV and HEX picker, recent colors, eyedropper over the composited
-  canvas.
-- **Layers:** create, rename, duplicate, reorder, hide, lock, clear and merge,
-  per-layer opacity, 12 blend modes and alpha lock.
-- **Groups and masks:** nested groups (up to 8 levels) with their own opacity,
-  blend mode, visibility and lock; masks on layers and groups that are painted
-  with the usual tools; clipping to the layer below.
-- **Selection and transform:** rectangle and lasso (add, subtract, invert, all
-  layers), move, rotate, scale and flip with a preview, then copy, cut, paste,
-  duplicate or delete.
-- **Fill:** bucket fill with tolerance and gap closing, on the active layer or
-  from all layers.
-- **Image import:** PNG, JPEG and WebP from a file or the clipboard.
-- **Text:** editable text objects with five bundled fonts, size, color, bold,
-  italic, alignment, line and letter spacing.
-- **Shapes:** line, rectangle, ellipse and triangle.
-- **Symmetry:** vertical, horizontal, quad and radial.
-- **Snapping:** guides while moving and transforming.
-- **Canvas:** crop, resize with an anchor, scale the image, flip and rotate by
-  90° or 180°. Sides from 16 to 4096 px.
-- **Viewport:** pinch, wheel and trackpad zoom, two-finger pan and rotation,
-  fit to screen.
-- **Projects:** size presets and custom sizes, solid or transparent background,
-  autosave with a backup copy, batch actions.
-- **Export:** PNG with optional transparency, JPEG, and project files (one at a
-  time or as a ZIP).
-- **Google Drive sync (optional):** offline-first, talks to your own Drive
-  directly. No Firebase and no server in between. Windows and Android.
-- **Languages:** English, Russian, German.
-- **Themes:** system, light, dark and OLED black, with accent colors.
+**Drawing**
+- Pencil, ink pen, marker, highlighter, airbrush, pixel brush and a true eraser
+- Size, opacity, hardness, stabilizer, spacing, pressure and tilt per brush, with presets and recent brushes
+- Line, rectangle, ellipse and triangle shapes
+- HSV and HEX color picker, recent colors, eyedropper
 
-## Platforms
+**Layers**
+- Create, rename, duplicate, reorder, hide, lock, clear and merge
+- Nested groups (up to 8 levels) and masks on layers and groups
+- 12 blend modes, opacity, alpha lock and clipping to the layer below
 
-| Platform | Notes |
-|---|---|
-| Windows | Desktop build with keyboard shortcuts and clipboard import. |
-| Android | Touch and stylus. |
-| Web | WebAssembly (skwasm) where the browser supports it, CanvasKit otherwise, e.g. in Safari on iPad. No Google Drive sync. |
+**Selection and transform**
+- Rectangle and lasso selection: add, subtract, invert, all layers
+- Move, rotate, scale and flip with a preview; copy, cut, paste, duplicate, delete
 
-A Linux runner is in the repository, but it is not regularly tested.
+**Fill and image import**
+- Bucket fill with tolerance and gap closing, from the active layer or all layers
+- PNG, JPEG and WebP import from a file or the clipboard
+
+**Text**
+- Editable text objects with five bundled fonts, color, styles, alignment and spacing
+
+**Symmetry and snapping**
+- Vertical, horizontal, quad and radial symmetry
+- Snapping guides while moving and transforming
+
+**Canvas and projects**
+- Crop, resize with an anchor, scale the image, flip and rotate; sides from 16 to 4096 px
+- Zoom, pan and rotate the view with gestures, wheel or trackpad
+- Size presets, solid or transparent background, autosave with a backup copy, batch actions
+
+**Export and sync**
+- PNG (optionally transparent), JPEG and project files, one at a time or as a ZIP
+- Optional offline-first Google Drive sync on Windows and Android
+
+**Languages and themes**
+- English, Russian and German
+- System, light, dark and OLED black themes with accent colors
+
+**Known limitations:** there are no reference images yet, text is limited to the characters of the bundled fonts (no emoji or CJK), and moving a selection does not move the layer mask with it. Large drawings can look soft for a moment while zooming.
 
 ## Screenshots
 
-Put the images into [`docs/screenshots/`](docs/screenshots/) under these names.
+<div align="center">
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/01-canvas.png" alt="Canvas with the tool rail" width="400"><br>Canvas</td>
+    <td align="center"><img src="docs/screenshots/02-layers.png" alt="Layers panel" width="400"><br>Layers</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/03-blend-modes.png" alt="Blend mode picker" width="400"><br>Blend modes</td>
+    <td align="center"><img src="docs/screenshots/04-projects.png" alt="Projects page" width="400"><br>Projects</td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/screenshots/05-settings.png" alt="Settings" width="400"><br>Settings</td>
+  </tr>
+</table>
+</div>
 
-<img src="docs/screenshots/01-canvas.png" alt="Canvas with the tool rail" width="800">
+## Download
 
-<img src="docs/screenshots/02-layers.png" alt="Layers panel" width="800">
+Get the builds from [GitHub Releases](https://github.com/auren0/Sketch/releases).
 
-<img src="docs/screenshots/03-blend-modes.png" alt="Blend mode picker" width="800">
+| Platform | File |
+|---|---|
+| Windows (x64) | `Sketch-<version>-windows-x64.zip` |
+| Android, most phones | `Sketch-<version>-android-arm64-v8a.apk` |
+| Android, if unsure | `Sketch-<version>-android.apk` (universal) |
 
-<img src="docs/screenshots/04-projects.png" alt="Projects page" width="800">
+- **Windows:** unzip the archive and run `Sketch.exe`. Keep the other files next to it.
+- **Android:** open the APK and allow installing from unknown sources when asked.
 
-<img src="docs/screenshots/05-settings.png" alt="Settings" width="800">
+## Build from source
 
-## Build and run
-
-Requires a current stable Flutter SDK (Dart 3.13 or newer).
+You need a current stable Flutter SDK (Dart 3.13 or newer).
 
 ```bash
 flutter pub get
-
-flutter run -d windows
-flutter run -d <android-device-id>
-flutter run -d chrome
 
 flutter build windows --release
 flutter build apk --release
 flutter build web --release --wasm
 ```
 
-Multi-threaded skwasm needs a cross-origin isolated page. `firebase.json` shows
-the `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers; any
-other host has to send them too.
+For development, use `flutter run -d windows`, `-d chrome` or `-d <android-device-id>`. Checks are `flutter analyze` and `flutter test`.
 
-### Google Drive sync
-
-Sync needs your own OAuth client IDs. Copy `google_oauth.example.json` to
-`google_oauth.json` (ignored by git), fill it in and pass it to the build:
-
-```bash
-flutter run -d windows --dart-define-from-file=google_oauth.json
-flutter build apk --release --dart-define-from-file=google_oauth.json
-```
-
-The full setup is in [`docs/SYNC_SETUP.md`](docs/SYNC_SETUP.md). Without the file
-the app builds and works, and the Sync section says sign-in is not configured.
+- **Google Drive sync** needs your own OAuth client IDs. Copy `google_oauth.example.json` to `google_oauth.json`, fill it in and add `--dart-define-from-file=google_oauth.json` to the run or build command. See [docs/SYNC_SETUP.md](docs/SYNC_SETUP.md). Without the file the app works, only sign-in is unavailable.
+- **Web:** there is no Drive sync. Multi-threaded rendering needs the `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers, as in [firebase.json](firebase.json).
+- macOS, iOS and Linux are not officially built.
 
 ## File formats
 
-An exported project is a `.sketch` file with versioned JSON inside. In the local
-library the extension follows the format version:
+An exported project is a `.sketch` file with versioned JSON inside. In the local library the extension follows the format version:
 
-| Local file | Format | Used when the project has |
-|---|---|---|
-| `.sketch` | v3 | strokes and layers only |
-| `.sketch4` | v4 | images, fills, blend modes or alpha lock |
-| `.sketch5` | v5 | text |
-| `.sketch6` | v6 | groups, masks or clipped layers |
+| Extension | Used when the project has |
+|---|---|
+| `.sketch` | strokes and layers only |
+| `.sketch4` | images, fills, blend modes or alpha lock |
+| `.sketch5` | text |
+| `.sketch6` | groups, masks or clipped layers |
 
-Older versions of a project are migrated automatically. **Older builds of the
-app cannot open newer formats.** On the web, projects are stored in IndexedDB.
+Older projects are migrated automatically and backups are kept. **Older builds of the app cannot open newer files.** On the web, projects are stored in IndexedDB.
 
 ## Project structure
 
 ```
-lib/
-  main.dart            bootstrap
-  fluent_icons.dart    Fluent UI System Icons
-  src/
-    models/            documents, layers, strokes, brushes, JSON and migration
-    editor/            viewport, input, history, controller, tile rendering
-    rendering/         brush engines, stroke meshes, layer compositor
-    storage/           project library (files on native, IndexedDB on web)
-    sync/              Google Drive sync and sign-in
-    import/ export/    images in; PNG, JPEG, project files and ZIP out
-    platform/          device memory
-    ui/                projects page, editor, panels, dialogs, settings
-    strings.dart       EN / RU / DE
-    theme.dart         themes and design system
-test/                  unit and widget tests
-tool/                  benchmarks and the stress test
-docs/                  plans, performance report, sync setup
+lib/src/    models, editor, rendering, storage, sync, import, export, ui
+test/       unit and widget tests
+tool/       benchmarks and the stress test
+docs/       plans, performance report, sync setup, screenshots
 ```
-
-Ground rules of the code:
-
-- Stroke coordinates are document pixels. Only the viewport knows about the
-  screen.
-- Documents, layers and strokes are immutable, and history shares unchanged
-  stroke lists between snapshots.
-- Large drawings (and every drawing on the web) are shown from screen-resolution
-  tiles, baked in small slices. While zooming, views with little content are
-  drawn straight from the strokes.
-
-## Checks
-
-```bash
-flutter analyze
-flutter test
-```
-
-Performance can be measured with `flutter run --profile -t tool/stress_app.dart`
-(see [`docs/PERFORMANCE_REPORT.md`](docs/PERFORMANCE_REPORT.md)).
-
-## Known limitations
-
-- No reference images yet.
-- Moving or transforming a selection does not take the mask of the layer along.
-- Large drawings look soft while zooming and for a fraction of a second after,
-  until the sharp tiles are ready.
-- Text accepts only characters of the bundled fonts (no emoji or CJK).
-- Erasers drawn over a text stay where they are when its content is edited.
-- Images and fills are limited to 24 MP per project on Android and iPad, 48 MP
-  elsewhere.
-
-## Bundled fonts
-
-Unmodified files from the projects or
-[google/fonts](https://github.com/google/fonts); all support Latin and Cyrillic.
-
-| Font | License | License file |
-|---|---|---|
-| Montserrat | SIL OFL 1.1 | `assets/fonts/Montserrat/OFL.txt` |
-| Raleway | SIL OFL 1.1 | `assets/fonts/Raleway/OFL.txt` |
-| Roboto Mono | SIL OFL 1.1 | `assets/fonts/RobotoMono/OFL.txt` |
-| Lora | SIL OFL 1.1 | `assets/fonts/Lora/OFL.txt` |
-| Caveat | SIL OFL 1.1 | `assets/fonts/Caveat/OFL.txt` |
 
 ## License
 
-The code is released under the [MIT License](LICENSE). Bundled fonts keep their
-own licenses (see above).
+Sketch is released under the [MIT License](LICENSE). The bundled fonts (Montserrat, Raleway, Roboto Mono, Lora, Caveat) are under the SIL OFL 1.1; the license texts are in [assets/fonts](assets/fonts).
